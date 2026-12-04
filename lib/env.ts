@@ -10,13 +10,26 @@ import { z } from 'zod'
  * NEVER import this module from a client component.
  */
 
+// Optional env vars: an empty string is treated as "not set" so that a
+// partially-filled .env.local (e.g. Stripe/Paystack left blank) doesn't
+// fail validation.
+const optionalString = z
+  .string()
+  .transform((v) => (v.trim() === '' ? undefined : v))
+  .optional()
+
 const serverEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
 
   // Supabase
   NEXT_PUBLIC_SUPABASE_URL: z.string().url('NEXT_PUBLIC_SUPABASE_URL must be a URL'),
-  NEXT_PUBLIC_SUPABASE_ANON_KEY: z.string().min(1, 'NEXT_PUBLIC_SUPABASE_ANON_KEY is required'),
-  SUPABASE_SERVICE_ROLE_KEY: z.string().min(1, 'SUPABASE_SERVICE_ROLE_KEY is required'),
+  // New Supabase projects issue a "publishable" key (sb_publishable_...) in
+  // addition to (or instead of) the legacy anon key. Either satisfies the
+  // public/anon role used by the browser and SSR clients.
+  NEXT_PUBLIC_SUPABASE_ANON_KEY: optionalString,
+  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: optionalString,
+  SUPABASE_SERVICE_ROLE_KEY: optionalString,
+  SUPABASE_SECRET_KEY: optionalString,
 
   // Crypto
   ENCRYPTION_KEY: z.string().min(1, 'ENCRYPTION_KEY is required'),
@@ -31,31 +44,38 @@ const serverEnvSchema = z.object({
   // Fan-out
   FANOUT_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(20),
 
+  // MT5 provider selection: 'metaapi' | 'tickerall' (auto: tickerall if TICKERALL_API_KEY set)
+  MT5_PROVIDER: optionalString,
+
+  // TickerAll
+  TICKERALL_API_KEY: optionalString,
+  TICKERALL_BASE_URL: optionalString,
+
   // MetaApi
-  METAAPI_TOKEN: z.string().min(1).optional(),
-  METAAPI_REGION: z.string().min(1).optional(),
+  METAAPI_TOKEN: optionalString,
+  METAAPI_REGION: optionalString,
   METAAPI_MAGIC: z.coerce.number().int().positive().default(920250),
   MT5_PROVISION_TIMEOUT_MS: z.coerce.number().int().positive().default(180_000),
   MT5_MAX_SPREAD_POINTS: z.coerce.number().nonnegative().default(60),
   MT5_MAX_SLIPPAGE_POINTS: z.coerce.number().nonnegative().default(30),
 
   // Billing
-  STRIPE_SECRET_KEY: z.string().min(1).optional(),
-  STRIPE_WEBHOOK_SECRET: z.string().min(1).optional(),
-  STRIPE_PRICE_STARTER_MONTHLY: z.string().min(1).optional(),
-  STRIPE_PRICE_STARTER_ANNUAL: z.string().min(1).optional(),
-  STRIPE_PRICE_PRO_MONTHLY: z.string().min(1).optional(),
-  STRIPE_PRICE_PRO_ANNUAL: z.string().min(1).optional(),
+  STRIPE_SECRET_KEY: optionalString,
+  STRIPE_WEBHOOK_SECRET: optionalString,
+  STRIPE_PRICE_STARTER_MONTHLY: optionalString,
+  STRIPE_PRICE_STARTER_ANNUAL: optionalString,
+  STRIPE_PRICE_PRO_MONTHLY: optionalString,
+  STRIPE_PRICE_PRO_ANNUAL: optionalString,
 
-  PAYSTACK_SECRET_KEY: z.string().min(1).optional(),
-  PAYSTACK_PLAN_STARTER_ZAR_MONTHLY: z.string().min(1).optional(),
-  PAYSTACK_PLAN_STARTER_ZAR_ANNUAL: z.string().min(1).optional(),
-  PAYSTACK_PLAN_PRO_ZAR_MONTHLY: z.string().min(1).optional(),
-  PAYSTACK_PLAN_PRO_ZAR_ANNUAL: z.string().min(1).optional(),
-  PAYSTACK_PLAN_STARTER_USD_MONTHLY: z.string().min(1).optional(),
-  PAYSTACK_PLAN_STARTER_USD_ANNUAL: z.string().min(1).optional(),
-  PAYSTACK_PLAN_PRO_USD_MONTHLY: z.string().min(1).optional(),
-  PAYSTACK_PLAN_PRO_USD_ANNUAL: z.string().min(1).optional(),
+  PAYSTACK_SECRET_KEY: optionalString,
+  PAYSTACK_PLAN_STARTER_ZAR_MONTHLY: optionalString,
+  PAYSTACK_PLAN_STARTER_ZAR_ANNUAL: optionalString,
+  PAYSTACK_PLAN_PRO_ZAR_MONTHLY: optionalString,
+  PAYSTACK_PLAN_PRO_ZAR_ANNUAL: optionalString,
+  PAYSTACK_PLAN_STARTER_USD_MONTHLY: optionalString,
+  PAYSTACK_PLAN_STARTER_USD_ANNUAL: optionalString,
+  PAYSTACK_PLAN_PRO_USD_MONTHLY: optionalString,
+  PAYSTACK_PLAN_PRO_USD_ANNUAL: optionalString,
 
   // Operations
   NEXT_PUBLIC_APP_NAME: z.string().min(1).default('GoldPulse Cloud'),
@@ -63,6 +83,18 @@ const serverEnvSchema = z.object({
   DAILY_RESET_TZ: z.string().min(1).default('UTC'),
   LOG_LEVEL: z.string().min(1).default('info'),
 })
+  .refine(
+    (data) =>
+      Boolean(
+        data.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+          data.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY,
+      ),
+    {
+      message:
+        'NEXT_PUBLIC_SUPABASE_ANON_KEY (or NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY) is required',
+      path: ['NEXT_PUBLIC_SUPABASE_ANON_KEY'],
+    },
+  )
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>
 
@@ -86,6 +118,7 @@ export function integrationStatus() {
   const env = process.env
   return {
     metaapi: Boolean(env.METAAPI_TOKEN),
+    tickerall: Boolean(env.TICKERALL_API_KEY),
     stripe: Boolean(env.STRIPE_SECRET_KEY && env.STRIPE_WEBHOOK_SECRET),
     paystack: Boolean(env.PAYSTACK_SECRET_KEY),
     googleAuth: true,
@@ -100,7 +133,10 @@ export function integrationStatus() {
 export function getPublicConfig() {
   return {
     supabaseUrl: process.env.NEXT_PUBLIC_SUPABASE_URL ?? '',
-    supabaseAnonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? '',
+    supabaseAnonKey:
+      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ??
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ??
+      '',
     appName: process.env.NEXT_PUBLIC_APP_NAME ?? 'GoldPulse Cloud',
     siteUrl: process.env.NEXT_PUBLIC_SITE_URL ?? 'http://localhost:3000',
   }

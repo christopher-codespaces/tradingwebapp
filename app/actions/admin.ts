@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireAdmin } from '@/lib/auth'
 import { createSupabaseAdminClient } from '@/lib/supabase/server'
-import { getMt5Adapter } from '@/lib/mt5/metaapi.adapter'
+import { getMt5Adapter } from '@/lib/mt5/tickerall.adapter'
 import { logger } from '@/lib/logging'
 
 export interface AdminActionResult {

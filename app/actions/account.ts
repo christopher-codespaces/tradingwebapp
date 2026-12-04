@@ -6,7 +6,7 @@ import { requireUser } from '@/lib/auth'
 import { createSupabaseAdminClient } from '@/lib/supabase/server'
 import { encrypt } from '@/lib/crypto/aes'
 import { getEntitlements } from '@/lib/billing/entitlements'
-import { getMt5Adapter } from '@/lib/mt5/metaapi.adapter'
+import { getMt5Adapter } from '@/lib/mt5/tickerall.adapter'
 import { invalidateSymbolCache } from '@/lib/mt5/symbol-map'
 import { logger } from '@/lib/logging'
 
@@ -88,6 +88,23 @@ export async function saveAccount(input: SaveAccountInput): Promise<ActionResult
     return { ok: false, error: 'Server encryption is not configured. Contact support.' }
   }
 
+  // Pull a live balance/equity snapshot so the dashboard is not stuck on "—"
+  // until the reconcile cron happens to run.
+  let balance: number | null = null
+  let equity: number | null = null
+  let floatingPnl: number | null = null
+  try {
+    const info = await getMt5Adapter().getAccountInfo(parsed.data.metaapiAccountId)
+    balance = info.balance
+    equity = info.equity
+    floatingPnl = info.floatingPnl
+  } catch (error) {
+    logger.warn(
+      { error: error instanceof Error ? error.message : 'unknown' },
+      'could not fetch initial account info; balance will sync later',
+    )
+  }
+
   const { data: account, error: accountError } = await admin
     .from('mt5_accounts')
     .insert({
@@ -103,6 +120,9 @@ export async function saveAccount(input: SaveAccountInput): Promise<ActionResult
       last_verified_at: new Date().toISOString(),
       is_bot_enabled: false,
       symbol_override: parsed.data.symbolOverride?.trim() || null,
+      balance,
+      equity,
+      floating_pnl: floatingPnl,
     })
     .select('id')
     .single()
@@ -247,4 +267,44 @@ export async function deleteAccount(accountId: string): Promise<ActionResult> {
   revalidatePath('/dashboard')
   revalidatePath('/dashboard/connect')
   return { ok: true }
+}
+
+export async function refreshAccountBalance(accountId: string): Promise<ActionResult> {
+  const parsed = z.string().uuid().safeParse(accountId)
+  if (!parsed.success) return { ok: false, error: 'Invalid account.' }
+
+  const viewer = await requireUser()
+  const admin = createSupabaseAdminClient()
+
+  const { data: account } = await admin
+    .from('mt5_accounts')
+    .select('id, user_id, metaapi_account_id')
+    .eq('id', parsed.data)
+    .maybeSingle()
+
+  if (!account || account.user_id !== viewer.userId) {
+    return { ok: false, error: 'Account not found.' }
+  }
+
+  try {
+    const info = await getMt5Adapter().getAccountInfo(account.metaapi_account_id)
+    const { error } = await admin
+      .from('mt5_accounts')
+      .update({
+        balance: info.balance,
+        equity: info.equity,
+        floating_pnl: info.floatingPnl,
+        connection_status: 'connected',
+        last_verified_at: new Date().toISOString(),
+      })
+      .eq('id', account.id)
+    if (error) return { ok: false, error: error.message }
+    revalidatePath('/dashboard')
+    return { ok: true }
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : 'Could not refresh balance.',
+    }
+  }
 }

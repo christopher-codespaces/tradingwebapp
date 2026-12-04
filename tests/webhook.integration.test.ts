@@ -55,7 +55,7 @@ const adapter: Mt5Adapter = {
   deprovisionAccount: async () => undefined,
 }
 
-vi.mock('@/lib/mt5/metaapi.adapter', () => ({
+vi.mock('@/lib/mt5/tickerall.adapter', () => ({
   getMt5Adapter: () => adapter,
   MetaApiAdapter: class {},
   __setMt5AdapterForTests: () => undefined,

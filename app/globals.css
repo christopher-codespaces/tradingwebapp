@@ -4,20 +4,39 @@
 
 @layer base {
   :root {
-    --background: #090d16;
-    --surface: #0f1524;
-    --surface-2: #131a2b;
-    --border: #1b2438;
-    --gold: #d4af37;
-    --gold-hover: #e5c158;
-    --gold-muted: rgba(212, 175, 55, 0.14);
-    --foreground: #e8ecf4;
-    --muted: #8a94a9;
-    --success: #22c55e;
-    --danger: #ef4444;
-    --warning: #f59e0b;
-    --ring: #d4af37;
-    color-scheme: dark;
+    --bg: #F4F2EC;
+    --surface: #FFFFFF;
+    --surface-sunken: #FAF8F3;
+    --border: #E6E2D8;
+    --ink: #0A0E16;
+    --ink-2: #1B2231;
+    --text: #0F172A;
+    --text-muted: #5B6475;
+    --text-faint: #8A92A3;
+    --gold: #D4AF37;
+    --gold-hover: #C29E2E;
+    --gold-ink: #7A5F00;
+    --mint: #EAF3EE;
+    --sky: #ECF0F8;
+    --lavender: #EEEBF7;
+    --cream: #F8F1E2;
+    --success: #16A34A;
+    --success-bg: #DDF5E4;
+    --danger: #DC2626;
+    --danger-bg: #FDE2E2;
+    --warning-bg: #FFF4D6;
+    --warning-border: #F0C766;
+    --warning-text: #6B4400;
+    --info-bg: #ECF0F8;
+
+    /* Legacy aliases so existing components keep working during migration. */
+    --background: var(--bg);
+    --surface-2: var(--surface-sunken);
+    --foreground: var(--text);
+    --muted: var(--text-muted);
+    --ring: var(--gold);
+
+    color-scheme: light;
   }
 
   * {
@@ -31,10 +50,18 @@
 
   body {
     @apply bg-background text-foreground antialiased;
+    font-family: var(--font-sans), ui-sans-serif, system-ui, sans-serif;
     font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
   }
 
-  /* Money and quantities always align. */
+  .font-serif {
+    font-family: var(--font-serif), Georgia, serif;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono), ui-monospace, monospace;
+  }
+
   .tabular-nums,
   table,
   input[type='number'] {
@@ -54,15 +81,15 @@
     height: 10px;
   }
   ::-webkit-scrollbar-track {
-    background: var(--background);
+    background: var(--bg);
   }
   ::-webkit-scrollbar-thumb {
-    background: #223052;
+    background: #D9D4C7;
     border-radius: 9999px;
-    border: 2px solid var(--background);
+    border: 2px solid var(--bg);
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #2e3f68;
+    background: #C4BFB2;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -78,32 +105,21 @@
 }
 
 @layer components {
-  .gold-text {
-    @apply bg-gold-gradient bg-clip-text text-transparent;
-  }
-
   .surface-card {
-    @apply rounded-xl border border-border bg-surface;
+    @apply rounded-2xl border border-border bg-surface;
   }
 
   .focus-ring {
-    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2 focus-visible:ring-offset-background;
-  }
-
-  .grid-lines {
-    background-image:
-      linear-gradient(to right, rgba(27, 36, 56, 0.55) 1px, transparent 1px),
-      linear-gradient(to bottom, rgba(27, 36, 56, 0.55) 1px, transparent 1px);
-    background-size: 56px 56px;
-    mask-image: radial-gradient(ellipse 60% 60% at 50% 0%, #000 30%, transparent 75%);
+    @apply focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2;
   }
 
   .skeleton {
-    @apply relative overflow-hidden rounded-md bg-surface-2;
+    @apply relative overflow-hidden rounded-md bg-surface-sunken;
   }
   .skeleton::after {
     content: '';
-    @apply absolute inset-0 -translate-x-full bg-gold-sheen;
+    @apply absolute inset-0 -translate-x-full;
+    background: linear-gradient(90deg, rgba(212,175,55,0) 0%, rgba(212,175,55,0.18) 50%, rgba(212,175,55,0) 100%);
     animation: shimmer 1.6s infinite;
   }
 }

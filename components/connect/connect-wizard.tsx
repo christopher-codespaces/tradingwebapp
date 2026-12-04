@@ -405,7 +405,7 @@ export function ConnectWizard({ liveTrading }: { liveTrading: boolean }) {
             <div>
               <h2 className="text-sm font-semibold">Verify and save</h2>
               <p className="mt-1 text-xs text-muted">
-                We connect to the broker through MetaApi and confirm the account can trade before
+                We connect to the broker through TickerAll and confirm the account can trade before
                 anything is stored.
               </p>
             </div>

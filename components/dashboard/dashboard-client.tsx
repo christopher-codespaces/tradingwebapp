@@ -244,11 +244,13 @@ export function DashboardClient({ view }: { view: DashboardView }) {
         <StatCard
           label="Balance"
           value={formatMoney(account.balance, account.currency)}
+          hint={account.balance === null ? 'Not synced yet' : undefined}
           icon={Wallet}
         />
         <StatCard
           label="Equity"
           value={formatMoney(account.equity, account.currency)}
+          hint={account.equity === null ? 'Not synced yet' : undefined}
           icon={CircleDollarSign}
           tone="gold"
         />

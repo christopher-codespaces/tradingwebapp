@@ -1,5 +1,5 @@
 import { notFound, redirect } from 'next/navigation'
-import { createSupabaseServerClient, type TypedSupabaseClient } from '@/lib/supabase/server'
+import { createSupabaseServerClient, createSupabaseAdminClient, type TypedSupabaseClient } from '@/lib/supabase/server'
 import type { ProfileRow, SubscriptionRow } from '@/types/database'
 
 export interface Viewer {
@@ -19,17 +19,27 @@ export async function requireUser(): Promise<Viewer> {
 
   if (!user) redirect('/login')
 
-  const { data: profile } = await supabase
-    .from('profiles')
-    .select('*')
-    .eq('id', user.id)
-    .maybeSingle()
-
-  const { data: subscription } = await supabase
-    .from('subscriptions')
-    .select('*')
-    .eq('user_id', user.id)
-    .maybeSingle()
+  // Read profile + subscription through the service role so RLS or a stale
+  // session can never hide an already-paid plan (which would keep the bot
+  // locked even though the billing row says active).
+  let profile: ProfileRow | null = null
+  let subscription: SubscriptionRow | null = null
+  try {
+    const admin = createSupabaseAdminClient()
+    const [profileResult, subResult] = await Promise.all([
+      admin.from('profiles').select('*').eq('id', user.id).maybeSingle(),
+      admin.from('subscriptions').select('*').eq('user_id', user.id).maybeSingle(),
+    ])
+    profile = (profileResult.data as ProfileRow | null) ?? null
+    subscription = (subResult.data as SubscriptionRow | null) ?? null
+  } catch {
+    const [profileResult, subResult] = await Promise.all([
+      supabase.from('profiles').select('*').eq('id', user.id).maybeSingle(),
+      supabase.from('subscriptions').select('*').eq('user_id', user.id).maybeSingle(),
+    ])
+    profile = (profileResult.data as ProfileRow | null) ?? null
+    subscription = (subResult.data as SubscriptionRow | null) ?? null
+  }
 
   // The handle_new_user trigger creates both rows; if either is missing the
   // account is malformed and we fall back to a minimal, safe profile.

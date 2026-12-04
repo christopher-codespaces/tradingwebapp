@@ -5,23 +5,24 @@ import { Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-semibold transition-all disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2 focus-visible:ring-offset-background [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-[10px] text-sm font-semibold transition-all duration-150 disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold focus-visible:ring-offset-2 focus-visible:ring-offset-background [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        default:
-          'bg-gold-gradient text-[#12100A] shadow-[0_1px_0_rgba(255,255,255,0.25)_inset,0_8px_24px_-12px_rgba(212,175,55,0.8)] hover:brightness-110 active:brightness-95',
-        secondary: 'bg-surface-2 text-foreground border border-border hover:bg-[#182136]',
-        outline: 'border border-border bg-transparent text-foreground hover:bg-surface-2',
-        ghost: 'text-muted hover:bg-surface-2 hover:text-foreground',
-        destructive: 'bg-danger text-white hover:bg-[#dc2f2f]',
-        link: 'text-gold underline-offset-4 hover:underline',
+        default: 'bg-ink text-white hover:bg-ink-2 active:opacity-90',
+        primary: 'bg-ink text-white hover:bg-ink-2 active:opacity-90',
+        accent: 'bg-gold text-ink hover:bg-gold-hover active:opacity-90',
+        secondary: 'bg-surface text-ink border border-border hover:bg-surface-sunken',
+        outline: 'bg-surface text-ink border border-border hover:bg-surface-sunken',
+        ghost: 'text-text-muted hover:bg-surface-sunken hover:text-ink',
+        destructive: 'bg-danger text-white hover:opacity-90',
+        link: 'text-gold-ink underline-offset-4 hover:underline',
       },
       size: {
-        sm: 'h-8 px-3 text-xs',
+        sm: 'h-9 px-3 text-xs',
         default: 'h-10 px-4',
-        lg: 'h-12 px-6 text-base',
-        icon: 'h-9 w-9',
+        lg: 'h-11 px-6 text-base',
+        icon: 'h-10 w-10',
       },
     },
     defaultVariants: { variant: 'default', size: 'default' },

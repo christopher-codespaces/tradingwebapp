@@ -4,7 +4,7 @@ import { getEnv } from '@/lib/env'
 import { buildClientId } from '@/lib/mt5/adapter'
 import { computeLotSize } from '@/lib/mt5/sizing'
 import { resolveSymbolForAccount } from '@/lib/mt5/symbol-map'
-import { getMt5Adapter } from '@/lib/mt5/metaapi.adapter'
+import { getMt5Adapter } from '@/lib/mt5/tickerall.adapter'
 import { canExecuteLiveTrades } from '@/lib/billing/entitlements'
 import {
   evaluateEntryGuard,
@@ -18,6 +18,7 @@ import type {
   DeliveryStatus,
   Mt5AccountRow,
   RiskSettingsRow,
+  SubscriptionPlan,
   SubscriptionStatus,
   TradeSide,
 } from '@/types/database'
@@ -41,6 +42,7 @@ interface AccountBundle {
   account: Mt5AccountRow
   risk: RiskSettingsRow
   subscriptionStatus: SubscriptionStatus
+  subscriptionPlan: SubscriptionPlan
 }
 
 type Outcome =
@@ -122,10 +124,13 @@ export async function enqueueSignal(
   const killSwitch = await isKillSwitchOn(admin)
   const { data: subscriptions } = await admin
     .from('subscriptions')
-    .select('user_id, status')
-    .in('status', ['active', 'trialing'])
+    .select('user_id, status, plan')
 
-  const entitledUserIds = new Set((subscriptions ?? []).map((row) => row.user_id))
+  const entitledUserIds = new Set(
+    (subscriptions ?? [])
+      .filter((row) => canExecuteLiveTrades({ status: row.status, plan: row.plan }))
+      .map((row) => row.user_id),
+  )
 
   const { data: accounts } = await admin
     .from('mt5_accounts')
@@ -221,7 +226,7 @@ async function loadBundle(
 
   const { data: subscription } = await admin
     .from('subscriptions')
-    .select('status')
+    .select('status, plan')
     .eq('user_id', account.user_id)
     .maybeSingle()
 
@@ -229,6 +234,7 @@ async function loadBundle(
     account,
     risk,
     subscriptionStatus: subscription?.status ?? 'none',
+    subscriptionPlan: (subscription?.plan ?? 'starter') as SubscriptionPlan,
   }
 }
 
@@ -363,9 +369,9 @@ async function handleEntry(
   bundle: AccountBundle,
 ): Promise<Outcome> {
   const env = getEnv()
-  const { account, risk, subscriptionStatus } = bundle
+  const { account, risk, subscriptionStatus, subscriptionPlan } = bundle
 
-  if (!canExecuteLiveTrades({ status: subscriptionStatus, plan: 'starter' })) {
+  if (!canExecuteLiveTrades({ status: subscriptionStatus, plan: subscriptionPlan })) {
     return { status: 'skipped', reason: 'subscription_inactive' }
   }
   if (!account.is_bot_enabled) return { status: 'skipped', reason: 'bot_disabled' }

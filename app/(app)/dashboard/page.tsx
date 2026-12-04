@@ -32,8 +32,13 @@ function toTradeView(trade: TradeRow): TradeView {
   }
 }
 
-export default async function DashboardPage() {
+export default async function DashboardPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ paid?: string }>
+}) {
   const viewer = await requireUser()
+  const params = await searchParams
   const supabase = viewer.supabase
 
   const [accountsResult, riskResult, dailyResult, tradesResult] = await Promise.all([
@@ -133,8 +138,19 @@ export default async function DashboardPage() {
     killSwitch = false
   }
 
+  const showPaid = params.paid === '1'
+
   return (
-    <DashboardClient
+    <div className="space-y-4">
+      {showPaid && (
+        <div
+          className="rounded-lg border border-success/30 bg-success/10 p-3 text-xs text-success"
+          role="status"
+        >
+          Payment received. Account: {viewer.email} · Status: {viewer.subscription?.status ?? 'none'} · Plan: {viewer.subscription?.plan ?? 'starter'}. {viewer.subscription?.status === 'active' || viewer.subscription?.status === 'trialing' ? 'Live trading is unlocked.' : 'Live trading is still locked — please contact support.'}
+        </div>
+      )}
+      <DashboardClient
       view={{
         accounts: accountViews,
         liveTrading: entitlements.liveTrading,
@@ -144,5 +160,6 @@ export default async function DashboardPage() {
         status: viewer.subscription?.status ?? 'none',
       }}
     />
+    </div>
   )
 }

@@ -610,3 +610,12 @@ $$;
 alter table public.trades replica identity full;
 alter table public.daily_stats replica identity full;
 alter table public.mt5_accounts replica identity full;
+
+-- ---------------------------------------------------------------------
+-- Service role grants (server-side admin client bypasses RLS but still needs
+-- table privileges).
+-- ---------------------------------------------------------------------
+grant usage on schema public to service_role;
+grant all on all tables in schema public to service_role;
+grant all on all sequences in schema public to service_role;
+grant all on all routines in schema public to service_role;

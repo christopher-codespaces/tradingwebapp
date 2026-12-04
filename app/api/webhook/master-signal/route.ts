@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest, after } from 'next/server'
 import { createHash } from 'node:crypto'
 import { createSupabaseAdminClient } from '@/lib/supabase/server'
 import { enqueueSignal, processSignal } from '@/lib/signals/fanout'
+import { persistJournalEntry } from '@/lib/journal/persist'
 import { describeIssues, isEntryEvent, masterSignalSchema } from '@/lib/signals/schema'
 import { isSignalStale, verifyMasterRequest } from '@/lib/signals/verify'
 import { clientIpFrom, rateLimit } from '@/lib/rate-limit'
@@ -98,6 +99,10 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (result.duplicate) {
       logger.info({ signalId: signal.signal_id, hash: payloadHash }, 'duplicate signal ignored')
       return NextResponse.json({ duplicate: true, signal_id: signal.signal_id }, { status: 200 })
+    }
+
+    if (result.signalRowId) {
+      await persistJournalEntry(admin, signal, result.signalRowId).catch(() => undefined)
     }
 
     if (result.signalRowId && result.queued > 0) {

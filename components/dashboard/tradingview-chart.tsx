@@ -9,7 +9,6 @@ import {
 } from 'lightweight-charts'
 import type { Time } from 'lightweight-charts'
 import type { TradeView } from './types'
-import { formatMoney } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 
@@ -40,7 +39,7 @@ const RANGES: { label: string; limit: number }[] = [
 
 export function TradingViewChart({
   trades,
-  currency,
+  currency: _currency,
   height = 420,
 }: {
   trades: TradeView[]

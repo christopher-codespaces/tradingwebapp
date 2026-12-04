@@ -118,9 +118,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const data = { symbol, interval, candles }
     cache.set(cacheKey, { expires: Date.now() + CACHE_TTL_MS, data })
     return NextResponse.json(data)
-  } catch (error) {
+  } catch {
     const requestId = crypto.randomUUID()
-    const message = error instanceof Error ? error.message : 'unknown error'
     return NextResponse.json(
       { error: 'Could not load market data. Please try again.', requestId },
       { status: 502 },

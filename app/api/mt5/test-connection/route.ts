@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
 import { createSupabaseServerClient } from '@/lib/supabase/server'
-import { getMt5Adapter } from '@/lib/mt5/metaapi.adapter'
+import { getMt5Adapter } from '@/lib/mt5/tickerall.adapter'
 import {
   BrokerRejectionError,
   InvalidCredentialsError,

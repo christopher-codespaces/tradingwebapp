@@ -22,10 +22,14 @@ export type SubscriptionPlan = 'starter' | 'pro'
 export type SubscriptionStatus = 'trialing' | 'active' | 'past_due' | 'cancelled' | 'none'
 export type SubscriptionProvider = 'stripe' | 'paystack' | 'none'
 export type ConnectionStatus = 'connected' | 'disconnected' | 'paused' | 'error'
-export type SignalEvent = 'ENTRY' | 'TRAIL_SL' | 'BREAKEVEN' | 'CLOSE'
+export type SignalEvent = 'ENTRY' | 'TRAIL_SL' | 'BREAKEVEN' | 'CLOSE' | 'SESSION_OPEN' | 'SKIP' | 'DAY_RECAP'
 export type TradeSide = 'BUY' | 'SELL'
 export type DeliveryStatus = 'queued' | 'sent' | 'executed' | 'skipped' | 'failed'
 export type TradeStatus = 'open' | 'closed'
+export type JournalEntryType = 'SESSION_OPEN' | 'ENTRY' | 'MANAGEMENT' | 'EXIT' | 'SKIP' | 'DAY_RECAP'
+export type JournalSession = 'ASIAN' | 'LONDON' | 'NEW_YORK' | 'OFF'
+export type JournalOutcome = 'WIN' | 'LOSS' | 'BREAKEVEN'
+export type JournalStatus = 'draft' | 'published' | 'unpublished'
 
 export type ProfileRow = {
   id: string
@@ -137,6 +141,25 @@ export type TradeRow = {
   updated_at: string
 }
 
+export type JournalEntryRow = {
+  id: string
+  entry_type: JournalEntryType
+  signal_id: string | null
+  master_ticket: number | null
+  trade_date: string
+  session: JournalSession | null
+  headline: string
+  body: string
+  facts: Json
+  outcome: JournalOutcome | null
+  pips: number | null
+  model: string | null
+  prompt_version: string | null
+  status: JournalStatus
+  published_at: string | null
+  created_at: string
+}
+
 export type DailyStatsRow = {
   id: string
   account_id: string
@@ -235,6 +258,7 @@ export type Database = {
       webhook_logs: TableDefinition<WebhookLogRow, 'direction' | 'route' | 'status_code'>
       audit_log: TableDefinition<AuditLogRow, 'actor' | 'action'>
       processed_billing_events: TableDefinition<ProcessedBillingEventRow, 'id' | 'provider'>
+      journal_entries: TableDefinition<JournalEntryRow, 'entry_type' | 'trade_date' | 'headline' | 'body'>
     }
     Views: {
       mt5_accounts_safe: {
@@ -245,10 +269,18 @@ export type Database = {
         Row: PublicRecentMasterTradeRow
         Relationships: []
       }
+      public_journal_teaser: {
+        Row: { headline: string; excerpt: string; created_at: string }
+        Relationships: []
+      }
     }
     Functions: {
       is_admin: {
         Args: Record<string, never>
+        Returns: boolean
+      }
+      is_paying_member: {
+        Args: { uid: string }
         Returns: boolean
       }
     }

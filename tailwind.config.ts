@@ -1,4 +1,5 @@
 import type { Config } from 'tailwindcss'
+import tailwindcssAnimate from 'tailwindcss-animate'
 
 const config: Config = {
   darkMode: ['class'],
@@ -15,47 +16,52 @@ const config: Config = {
     },
     extend: {
       colors: {
-        background: 'var(--background)',
+        bg: 'var(--bg)',
+        background: 'var(--bg)',
         surface: 'var(--surface)',
-        'surface-2': 'var(--surface-2)',
+        'surface-sunken': 'var(--surface-sunken)',
         border: 'var(--border)',
+        ink: 'var(--ink)',
+        'ink-2': 'var(--ink-2)',
+        text: 'var(--text)',
+        foreground: 'var(--text)',
+        'text-muted': 'var(--text-muted)',
+        muted: 'var(--text-muted)',
+        'text-faint': 'var(--text-faint)',
         gold: {
           DEFAULT: 'var(--gold)',
           hover: 'var(--gold-hover)',
-          muted: 'var(--gold-muted)',
+          ink: 'var(--gold-ink)',
         },
-        foreground: 'var(--foreground)',
-        muted: 'var(--muted)',
+        mint: 'var(--mint)',
+        sky: 'var(--sky)',
+        lavender: 'var(--lavender)',
+        cream: 'var(--cream)',
         success: 'var(--success)',
+        'success-bg': 'var(--success-bg)',
         danger: 'var(--danger)',
-        warning: 'var(--warning)',
-        ring: 'var(--ring)',
+        'danger-bg': 'var(--danger-bg)',
+        'warning-bg': 'var(--warning-bg)',
+        'warning-border': 'var(--warning-border)',
+        'warning-text': 'var(--warning-text)',
+        'info-bg': 'var(--info-bg)',
+        ring: 'var(--gold)',
       },
       fontFamily: {
-        sans: [
-          'ui-sans-serif',
-          '-apple-system',
-          'BlinkMacSystemFont',
-          'Segoe UI',
-          'Roboto',
-          'Helvetica Neue',
-          'Arial',
-          'sans-serif',
-        ],
-        mono: ['ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'monospace'],
-      },
-      backgroundImage: {
-        'gold-gradient':
-          'linear-gradient(135deg, #E5C158 0%, #D4AF37 45%, #B8942B 100%)',
-        'gold-sheen':
-          'linear-gradient(90deg, rgba(212,175,55,0) 0%, rgba(212,175,55,0.18) 50%, rgba(212,175,55,0) 100%)',
-        'surface-glow':
-          'radial-gradient(60% 60% at 50% 0%, rgba(212,175,55,0.12) 0%, rgba(9,13,22,0) 100%)',
+        serif: ['var(--font-serif)', 'Georgia', 'serif'],
+        sans: ['var(--font-sans)', 'ui-sans-serif', 'system-ui', 'sans-serif'],
+        mono: ['var(--font-mono)', 'ui-monospace', 'monospace'],
       },
       borderRadius: {
-        lg: '0.75rem',
-        md: '0.5rem',
+        lg: '1rem',
+        md: '0.625rem',
         sm: '0.375rem',
+        card: '1rem',
+        panel: '1.25rem',
+      },
+      boxShadow: {
+        card: '0 1px 2px rgba(10,14,22,.04)',
+        float: '0 12px 40px rgba(10,14,22,.12)',
       },
       keyframes: {
         'accordion-down': {
@@ -66,11 +72,6 @@ const config: Config = {
           from: { height: 'var(--radix-accordion-content-height)' },
           to: { height: '0' },
         },
-        'pulse-ring': {
-          '0%': { boxShadow: '0 0 0 0 rgba(34,197,94,0.5)' },
-          '70%': { boxShadow: '0 0 0 10px rgba(34,197,94,0)' },
-          '100%': { boxShadow: '0 0 0 0 rgba(34,197,94,0)' },
-        },
         shimmer: {
           '100%': { transform: 'translateX(100%)' },
         },
@@ -78,12 +79,11 @@ const config: Config = {
       animation: {
         'accordion-down': 'accordion-down 0.2s ease-out',
         'accordion-up': 'accordion-up 0.2s ease-out',
-        'pulse-ring': 'pulse-ring 2s infinite',
         shimmer: 'shimmer 1.6s infinite',
       },
     },
   },
-  plugins: [require('tailwindcss-animate')],
+  plugins: [tailwindcssAnimate],
 }
 
 export default config

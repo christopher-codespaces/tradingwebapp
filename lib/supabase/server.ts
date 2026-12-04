@@ -53,7 +53,8 @@ export async function createSupabaseServerClient(): Promise<TypedSupabaseClient>
  */
 export function createSupabaseAdminClient(): TypedSupabaseClient {
   const { supabaseUrl } = getPublicConfig()
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  const serviceKey =
+    process.env.SUPABASE_SERVICE_ROLE_KEY ?? process.env.SUPABASE_SECRET_KEY
 
   if (!supabaseUrl || !serviceKey) {
     throw new Error(

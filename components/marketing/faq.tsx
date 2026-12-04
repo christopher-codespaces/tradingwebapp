@@ -8,7 +8,7 @@ import {
 const items = [
   {
     q: 'Do I need a VPS or to leave my computer on?',
-    a: 'No. Your MetaTrader 5 account is executed through MetaApi cloud infrastructure. Once connected, GoldPulse mirrors signals whether your laptop is open, closed, or in a different country.',
+    a: 'No. Your MetaTrader 5 account is executed through TickerAll cloud infrastructure. Once connected, GoldPulse mirrors signals whether your laptop is open, closed, or in a different country.',
   },
   {
     q: 'Which brokers are supported?',

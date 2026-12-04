@@ -1,8 +1,10 @@
 import type { Metadata } from 'next'
 import Link from 'next/link'
+import { redirect } from 'next/navigation'
 import { requireUser } from '@/lib/auth'
 import { BillingClient } from '@/components/billing/billing-client'
 import { Button } from '@/components/ui/button'
+import { activatePaystackPayment } from '@/lib/billing/paystack'
 
 export const metadata: Metadata = { title: 'Billing' }
 export const dynamic = 'force-dynamic'
@@ -10,10 +12,54 @@ export const dynamic = 'force-dynamic'
 export default async function BillingPage({
   searchParams,
 }: {
-  searchParams: Promise<{ checkout?: string }>
+  searchParams: Promise<{
+    checkout?: string
+    provider?: string
+    reference?: string
+    trxref?: string
+  }>
 }) {
   const viewer = await requireUser()
   const params = await searchParams
+  try {
+    const { createSupabaseAdminClient } = await import('@/lib/supabase/server')
+    const admin = createSupabaseAdminClient()
+    const { data: adminSub } = await admin.from('subscriptions').select('*').eq('user_id', viewer.userId).maybeSingle()
+    if (adminSub) viewer.subscription = adminSub
+  } catch {}
+
+  const reference = params.reference ?? params.trxref
+  const isPaystackRedirect = Boolean(reference) || params.provider === 'paystack'
+
+  // Paystack echoes the transaction reference on the callback URL. Confirm it
+  // against Paystack and sync the subscription in Supabase so the account is
+  // unlocked immediately, instead of waiting for (or missing) a webhook.
+  if (reference && isPaystackRedirect) {
+    const ok = await activatePaystackPayment(reference)
+    if (ok) {
+      const { data: refreshed } = await viewer.supabase
+        .from('subscriptions')
+        .select('*')
+        .eq('user_id', viewer.userId)
+        .maybeSingle()
+      if (refreshed) viewer.subscription = refreshed
+      try {
+        const admin = (await import('@/lib/supabase/server')).createSupabaseAdminClient()
+        const { data: adminSub } = await admin.from('subscriptions').select('*').eq('user_id', viewer.userId).maybeSingle()
+        if (adminSub) viewer.subscription = adminSub
+      } catch {}
+      redirect('/dashboard?paid=1')
+    }
+  } else if (params.checkout === 'success' && params.provider === 'paystack') {
+    const { data: refreshed } = await viewer.supabase
+      .from('subscriptions')
+      .select('*')
+      .eq('user_id', viewer.userId)
+      .maybeSingle()
+    if (refreshed) viewer.subscription = refreshed
+  }
+
+  const isSuccess = params.checkout === 'success' || Boolean(reference)
 
   return (
     <div className="space-y-5">
@@ -29,13 +75,12 @@ export default async function BillingPage({
         </Button>
       </div>
 
-      {params.checkout === 'success' && (
+      {isSuccess && (
         <div
           className="rounded-lg border border-success/30 bg-success/10 p-3 text-xs text-success"
           role="status"
         >
-          Payment received. Your subscription will activate as soon as the provider confirms it —
-          this usually takes a few seconds.
+          Payment received{viewer.subscription?.status === 'active' || viewer.subscription?.status === 'trialing' ? '. Your subscription is now active.' : '.'}
         </div>
       )}
       {params.checkout === 'cancelled' && (

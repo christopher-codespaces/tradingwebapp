@@ -63,12 +63,13 @@ interface LandingData {
   stats: MasterStatsRow | null
   trades: PublicRecentMasterTradeRow[]
   signedIn: boolean
+  journalTeaser: { headline: string; excerpt: string; created_at: string } | null
 }
 
 async function loadLandingData(): Promise<LandingData> {
   try {
     const supabase = await createSupabaseServerClient()
-    const [{ data: stats }, { data: trades }, { data: auth }] = await Promise.all([
+    const [{ data: stats }, { data: trades }, { data: auth }, { data: teaser }] = await Promise.all([
       supabase.from('master_stats').select('*').maybeSingle(),
       supabase
         .from('public_recent_master_trades')
@@ -76,16 +77,18 @@ async function loadLandingData(): Promise<LandingData> {
         .order('closed_at', { ascending: false })
         .limit(12),
       supabase.auth.getUser(),
+      supabase.from('public_journal_teaser').select('*').maybeSingle(),
     ])
 
     return {
       stats: stats ?? null,
       trades: trades ?? [],
       signedIn: Boolean(auth?.user),
+      journalTeaser: (teaser as { headline: string; excerpt: string; created_at: string } | null) ?? null,
     }
   } catch {
     // Supabase not configured yet: render the honest empty state.
-    return { stats: null, trades: [], signedIn: false }
+    return { stats: null, trades: [], signedIn: false, journalTeaser: null }
   }
 }
 
@@ -99,7 +102,7 @@ function buildEquityCurve(trades: PublicRecentMasterTradeRow[]): EquityPoint[] {
 }
 
 export default async function LandingPage() {
-  const { stats, trades, signedIn } = await loadLandingData()
+  const { stats, trades, signedIn, journalTeaser } = await loadLandingData()
   const hasTrackRecord = (stats?.total_trades ?? 0) > 0 && trades.length > 0
   const equityCurve = buildEquityCurve(trades)
 
@@ -119,7 +122,7 @@ export default async function LandingPage() {
                 XAUUSD · M1 momentum scalping · MetaTrader 5
               </Badge>
 
-              <h1 className="text-4xl font-semibold leading-[1.08] tracking-tight sm:text-5xl lg:text-6xl">
+              <h1 className="font-serif text-5xl leading-[0.95] tracking-[-0.02em] sm:text-6xl lg:text-[72px]">
                 Gold scalping on autopilot.{' '}
                 <span className="gold-text">24/7.</span> No VPS.
               </h1>
@@ -165,7 +168,7 @@ export default async function LandingPage() {
               <p className="text-xs font-semibold uppercase tracking-[0.2em] text-gold">
                 Built like a trading desk
               </p>
-              <h2 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
+              <h2 className="mt-3 font-serif text-3xl tracking-[-0.02em] sm:text-[40px]">
                 Every safeguard you would want on your own account
               </h2>
               <p className="mt-3 text-sm leading-relaxed text-muted">
@@ -199,7 +202,7 @@ export default async function LandingPage() {
                 <p className="text-xs font-semibold uppercase tracking-[0.2em] text-gold">
                   Live track record
                 </p>
-                <h2 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
+                <h2 className="mt-3 font-serif text-3xl tracking-[-0.02em] sm:text-[40px]">
                   Measured from the master account, not a spreadsheet
                 </h2>
                 <p className="mt-3 max-w-xl text-sm leading-relaxed text-muted">
@@ -310,7 +313,7 @@ export default async function LandingPage() {
               <p className="text-xs font-semibold uppercase tracking-[0.2em] text-gold">
                 How it works
               </p>
-              <h2 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
+              <h2 className="mt-3 font-serif text-3xl tracking-[-0.02em] sm:text-[40px]">
                 Three steps, about four minutes
               </h2>
             </div>
@@ -343,12 +346,53 @@ export default async function LandingPage() {
           </div>
         </section>
 
+        {/* Journal teaser */}
+        <section id="journal" className="border-b border-border py-16 sm:py-20">
+          <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+            <div className="grid gap-8 lg:grid-cols-2 lg:items-center">
+              <div>
+                <p className="text-xs font-semibold uppercase tracking-[0.2em] text-gold">
+                  The Journal
+                </p>
+                <h2 className="mt-3 font-serif text-3xl tracking-[-0.02em] sm:text-[40px]">
+                  Read the trader&apos;s mind, trade by trade.
+                </h2>
+                <p className="mt-3 max-w-xl text-sm leading-relaxed text-text-muted">
+                  Every decision the bot makes is written up as a short diary entry, in the voice of a
+                  human trader, generated from its own logs. Available to paying members.
+                </p>
+                <div className="mt-6">
+                  <Button asChild>
+                    <Link href="/signup">Unlock with a plan</Link>
+                  </Button>
+                </div>
+              </div>
+              <div className="rounded-2xl border border-border bg-surface p-6 shadow-card">
+                <p className="font-mono text-[10px] uppercase tracking-[0.08em] text-text-faint">
+                  Preview · blurred
+                </p>
+                <h3 className="mt-2 font-serif text-lg tracking-[-0.02em] blur-sm select-none">
+                  {journalTeaser?.headline ?? 'A recent journal entry'}
+                </h3>
+                <p className="mt-2 text-sm leading-relaxed text-text-muted blur-sm select-none">
+                  {journalTeaser?.excerpt ??
+                    'Written automatically from the bot\'s logged data. Journal of past activity, not financial advice.'}
+                </p>
+                <p className="mt-4 text-[10px] text-text-faint">
+                  Written automatically from the bot&apos;s logged data. Journal of past activity, not
+                  financial advice.
+                </p>
+              </div>
+            </div>
+          </div>
+        </section>
+
         {/* Pricing */}
         <section id="pricing" className="border-b border-border py-16 sm:py-20">
           <div className="mx-auto max-w-5xl px-4 sm:px-6 lg:px-8">
             <div className="mx-auto max-w-2xl text-center">
               <p className="text-xs font-semibold uppercase tracking-[0.2em] text-gold">Pricing</p>
-              <h2 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
+              <h2 className="mt-3 font-serif text-3xl tracking-[-0.02em] sm:text-[40px]">
                 One flat fee. No performance cut.
               </h2>
               <p className="mt-3 text-sm text-muted">
@@ -366,7 +410,7 @@ export default async function LandingPage() {
         <section id="faq" className="py-16 sm:py-20">
           <div className="mx-auto max-w-3xl px-4 sm:px-6 lg:px-8">
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-gold">FAQ</p>
-            <h2 className="mt-3 text-2xl font-semibold tracking-tight sm:text-3xl">
+            <h2 className="mt-3 font-serif text-3xl tracking-[-0.02em] sm:text-[40px]">
               Questions traders actually ask
             </h2>
             <div className="mt-6">

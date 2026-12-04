@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
+import { createSupabaseAdminClient, type TypedSupabaseClient } from '@/lib/supabase/server'
 import type { SubscriptionPlan, SubscriptionStatus } from '@/types/database'
 import type { BillingInterval, Currency } from './plans'
 
@@ -27,6 +28,7 @@ interface PaystackVerifyResponse {
     plan?: string | { plan_code?: string }
     subscription_code?: string
     paid_at?: string
+    metadata?: { userId?: string; plan?: string; interval?: string }
   }
 }
 
@@ -137,6 +139,157 @@ export async function verifyPaystackTransaction(reference: string): Promise<Pays
     throw new Error(result.message || 'Paystack could not verify the transaction.')
   }
   return result.data
+}
+
+async function findPaystackUserIdByEmail(
+  admin: TypedSupabaseClient,
+  email: string | undefined,
+): Promise<string | null> {
+  if (!email) return null
+  const { data } = await admin
+    .from('profiles')
+    .select('id')
+    .eq('email', email.toLowerCase())
+    .maybeSingle()
+  return data?.id ?? null
+}
+
+async function syncPaystackSubscription(
+  admin: TypedSupabaseClient,
+  input: {
+    userId: string
+    plan: SubscriptionPlan
+    currency: string
+    customerId: string | null
+    subscriptionId: string | null
+    interval?: string
+    periodEnd?: string | null
+  },
+): Promise<void> {
+  const { data: existing } = await admin
+    .from('subscriptions')
+    .select('*')
+    .eq('user_id', input.userId)
+    .maybeSingle()
+
+  const interval = input.interval ?? 'monthly'
+  const computedPeriodEnd =
+    input.periodEnd ??
+    existing?.current_period_end ??
+    new Date(Date.now() + (interval === 'annual' ? 365 : 30) * 24 * 60 * 60 * 1000).toISOString()
+
+  const { error } = await admin.from('subscriptions').upsert(
+    {
+      user_id: input.userId,
+      provider: 'paystack',
+      plan: input.plan,
+      status: 'active',
+      currency: (input.currency ?? 'ZAR').toUpperCase(),
+      provider_customer_id: input.customerId ?? existing?.provider_customer_id ?? null,
+      provider_subscription_id:
+        input.subscriptionId ?? existing?.provider_subscription_id ?? null,
+      current_period_end: computedPeriodEnd,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'user_id' },
+  )
+
+  if (error) throw new Error(`Cannot sync subscription: ${error.message}`)
+
+  await admin.from('audit_log').insert({
+    actor: 'billing:paystack',
+    action: 'subscription.active',
+    entity: `user:${input.userId}`,
+    metadata: { plan: input.plan, status: 'active', provider: 'paystack' },
+  })
+}
+
+/**
+ * Confirm a Paystack transaction on the success redirect and apply it to the
+ * subscription immediately, so the account goes to "paid" without a deferred
+ * verification state. Idempotent — safe to call repeatedly or alongside the
+ * webhook delivery.
+ */
+export async function activatePaystackPayment(reference: string): Promise<boolean> {
+  if (!reference) return false
+  let data: PaystackVerifyResponse['data']
+  try {
+    data = await verifyPaystackTransaction(reference)
+  } catch {
+    return false
+  }
+  if (!data || data.status !== 'success') return false
+
+  let admin: TypedSupabaseClient
+  try {
+    admin = createSupabaseAdminClient()
+  } catch {
+    return false
+  }
+
+  // Paystack sometimes returns metadata as a JSON-encoded string.
+  const rawMetadata = data.metadata as unknown
+  const metadata: { userId?: string; plan?: string; interval?: string } =
+    typeof rawMetadata === 'string'
+      ? (() => {
+          try {
+            return JSON.parse(rawMetadata) as { userId?: string; plan?: string; interval?: string }
+          } catch {
+            return {}
+          }
+        })()
+      : ((rawMetadata as { userId?: string; plan?: string; interval?: string } | undefined) ?? {})
+
+  const planCode =
+    typeof data.plan === 'string' ? data.plan : data.plan?.plan_code
+  const plan: SubscriptionPlan =
+    (metadata.plan as SubscriptionPlan | undefined) ?? planFromPaystackCode(planCode)
+
+  const userId =
+    metadata.userId ?? (await findPaystackUserIdByEmail(admin, data.customer?.email))
+
+  const interval = metadata.interval ?? 'monthly'
+
+  if (userId) {
+    try {
+      await syncPaystackSubscription(admin, {
+        userId,
+        plan,
+        currency: data.currency ?? 'ZAR',
+        customerId: data.customer?.customer_code ?? null,
+        subscriptionId: data.subscription_code ?? null,
+        interval,
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  if (data.subscription_code) {
+    const { data: existing } = await admin
+      .from('subscriptions')
+      .select('user_id')
+      .eq('provider_subscription_id', data.subscription_code)
+      .maybeSingle()
+    if (existing?.user_id) {
+      try {
+        await syncPaystackSubscription(admin, {
+          userId: existing.user_id,
+          plan,
+          currency: data.currency ?? 'ZAR',
+          customerId: data.customer?.customer_code ?? null,
+          subscriptionId: data.subscription_code,
+          interval,
+        })
+        return true
+      } catch {
+        return false
+      }
+    }
+  }
+
+  return false
 }
 
 /** x-paystack-signature = hex(HMAC-SHA512(secret, rawBody)) */

@@ -45,6 +45,14 @@ const paystackPayloadSchema = z.object({
       .object({
         userId: z.string().uuid().optional(),
         plan: z.enum(['starter', 'pro']).optional(),
+        interval: z.enum(['monthly', 'annual']).optional(),
+      })
+      .passthrough()
+      .optional(),
+    next_payment_date: z.string().optional(),
+    subscription: z
+      .object({
+        next_payment_date: z.string().optional(),
       })
       .passthrough()
       .optional(),
@@ -276,6 +284,21 @@ async function handlePaystackEvent(
   const plan: SubscriptionPlan =
     payload.data.metadata?.plan ?? planFromPaystackCode(planCode)
 
+  const interval = payload.data.metadata?.interval ?? 'monthly'
+
+  const rawPeriodEnd =
+    payload.data.next_payment_date ??
+    (payload.data.subscription as { next_payment_date?: string } | undefined)?.next_payment_date
+  let periodEnd: string | null = null
+  if (typeof rawPeriodEnd === 'string' && rawPeriodEnd.length > 0) {
+    const parsedDate = new Date(rawPeriodEnd)
+    if (!Number.isNaN(parsedDate.getTime())) periodEnd = parsedDate.toISOString()
+  }
+  if (!periodEnd) {
+    const days = interval === 'annual' ? 365 : 30
+    periodEnd = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString()
+  }
+
   const userId =
     payload.data.metadata?.userId ?? (await findUserIdByEmail(admin, payload.data.customer?.email))
 
@@ -296,6 +319,7 @@ async function handlePaystackEvent(
           plan,
           currency: payload.data.currency ?? 'ZAR',
           subscriptionId: payload.data.subscription_code,
+          periodEnd,
         })
         return { handled: true }
       }
@@ -312,6 +336,7 @@ async function handlePaystackEvent(
     currency: (payload.data.currency ?? 'ZAR').toUpperCase(),
     customerId: payload.data.customer?.customer_code ?? null,
     subscriptionId: payload.data.subscription_code ?? null,
+    periodEnd,
   })
   return { handled: true }
 }
