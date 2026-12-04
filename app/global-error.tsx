@@ -11,8 +11,8 @@ export default function GlobalError({
     <html lang="en">
       <body
         style={{
-          background: '#090D16',
-          color: '#E8ECF4',
+          background: '#F4F2EC',
+          color: '#0F172A',
           fontFamily: 'ui-sans-serif, system-ui, sans-serif',
           display: 'flex',
           minHeight: '100vh',
@@ -25,7 +25,7 @@ export default function GlobalError({
           <h1 style={{ fontSize: 20, fontWeight: 600, marginBottom: 8 }}>
             The application could not start
           </h1>
-          <p style={{ color: '#8A94A9', fontSize: 14, marginBottom: 20 }}>
+          <p style={{             color: '#5B6475', fontSize: 14, marginBottom: 20 }}>
             {error.digest ? `Reference ${error.digest}. ` : ''}Please retry. If it persists, contact
             support.
           </p>

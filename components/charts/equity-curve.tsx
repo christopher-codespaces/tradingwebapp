@@ -30,11 +30,11 @@ export function EquityCurve({ data, currency = 'USD' }: { data: EquityPoint[]; c
           <YAxis hide domain={['dataMin', 'dataMax']} />
           <Tooltip
             contentStyle={{
-              background: '#0F1524',
-              border: '1px solid #1B2438',
+              background: '#FFFFFF',
+              border: '1px solid #E6E2D8',
               borderRadius: 8,
               fontSize: 12,
-              color: '#E8ECF4',
+              color: '#0F172A',
             }}
             labelFormatter={() => ''}
             formatter={(value: number | string) => [
