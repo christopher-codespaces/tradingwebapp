@@ -57,6 +57,21 @@ export function SiteFooter({ appName }: { appName: string }) {
                   Billing
                 </Link>
               </li>
+              <li>
+                <Link href="/terms" className="hover:text-foreground">
+                  Terms of service
+                </Link>
+              </li>
+              <li>
+                <Link href="/privacy" className="hover:text-foreground">
+                  Privacy policy
+                </Link>
+              </li>
+              <li>
+                <Link href="/risk-disclaimer" className="hover:text-foreground">
+                  Risk disclaimer
+                </Link>
+              </li>
             </ul>
           </div>
         </div>

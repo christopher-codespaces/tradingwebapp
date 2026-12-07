@@ -1,5 +1,5 @@
 import { requireUser } from '@/lib/auth'
-import { getEntitlements } from '@/lib/billing/entitlements'
+import { getViewerEntitlements } from '@/lib/billing/entitlements'
 import { Lock } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import Link from 'next/link'
@@ -10,9 +10,7 @@ export const metadata = { title: 'Bot Journal' }
 
 export default async function JournalPage() {
   const viewer = await requireUser()
-  const entitlements = getEntitlements(
-    viewer.subscription ? { status: viewer.subscription.status, plan: viewer.subscription.plan } : null,
-  )
+  const entitlements = getViewerEntitlements(viewer)
 
   if (!entitlements.liveTrading) {
     return (

@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from 'next/server'
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { createHash, randomUUID, timingSafeEqual } from 'node:crypto'
 import pLimit from 'p-limit'
 import { createSupabaseAdminClient, type TypedSupabaseClient } from '@/lib/supabase/server'
 import { getMt5Adapter } from '@/lib/mt5/tickerall.adapter'
@@ -23,6 +23,85 @@ export const runtime = 'nodejs'
 export const maxDuration = 60
 export const dynamic = 'force-dynamic'
 
+/** Row in `system_flags` that serialises reconcile runs. */
+const RUN_LOCK_KEY = 'cron_reconcile_lock'
+/** Longer than maxDuration, so a run killed by the platform cannot wedge the schedule. */
+const RUN_LOCK_TTL_MS = 120_000
+/** Stop starting new work here, leaving headroom under maxDuration = 60. */
+const RUN_BUDGET_MS = 45_000
+
+interface RunLockState {
+  /** Index signature keeps this assignable to Supabase's `Json` column type. */
+  [key: string]: string | null | undefined
+  runId: string | null
+  startedAt?: string
+  lockedUntil: string
+  releasedAt?: string
+}
+
+/**
+ * Claims the run lock with a compare-and-set: only the caller that observes an
+ * expired (or missing) `lockedUntil` wins, so two invocations can never
+ * reconcile the same trades at the same time.
+ */
+async function claimRunLock(admin: TypedSupabaseClient, runId: string): Promise<boolean> {
+  const now = Date.now()
+  const value: RunLockState = {
+    runId,
+    startedAt: new Date(now).toISOString(),
+    lockedUntil: new Date(now + RUN_LOCK_TTL_MS).toISOString(),
+  }
+
+  let filterBroken = false
+
+  const expired = await admin
+    .from('system_flags')
+    .update({ value })
+    .eq('key', RUN_LOCK_KEY)
+    .lt('value->>lockedUntil', new Date(now).toISOString())
+    .select('key')
+  if (!expired.error && expired.data && expired.data.length > 0) return true
+  if (expired.error) {
+    filterBroken = true
+    logger.warn({ error: expired.error.message }, 'reconcile: lock filter failed')
+  }
+
+  // A row written before `lockedUntil` existed has no timestamp to compare.
+  const unset = await admin
+    .from('system_flags')
+    .update({ value })
+    .eq('key', RUN_LOCK_KEY)
+    .is('value->>lockedUntil', null)
+    .select('key')
+  if (!unset.error && unset.data && unset.data.length > 0) return true
+  if (unset.error) filterBroken = true
+
+  // First run ever: create the row. A duplicate key means someone else won.
+  const insert = await admin.from('system_flags').insert({ key: RUN_LOCK_KEY, value })
+  if (!insert.error) return true
+  if (insert.error.code === '23505') return !filterBroken
+
+  // Guard storage is unreachable; the reconciliation queries fail for the same
+  // reason, so reconciling unguarded beats never reconciling at all.
+  logger.warn({ error: insert.error.message }, 'reconcile: run lock unavailable, continuing')
+  return true
+}
+
+async function releaseRunLock(admin: TypedSupabaseClient, runId: string): Promise<void> {
+  const value: RunLockState = {
+    runId,
+    lockedUntil: new Date(0).toISOString(),
+    releasedAt: new Date().toISOString(),
+  }
+  // Scoped to our run id: a run whose TTL expired must not free a newer run's lock.
+  const { error } = await admin
+    .from('system_flags')
+    .update({ value })
+    .eq('key', RUN_LOCK_KEY)
+    .eq('value->>runId', runId)
+  if (error) logger.warn({ error: error.message }, 'reconcile: could not release run lock')
+}
+
 function isAuthorised(request: NextRequest): boolean {
   const expected = process.env.CRON_SECRET
   if (!expected) return false
@@ -41,6 +120,7 @@ interface ReconcileSummary {
   repairedCloses: number
   orphanClosed: number
   disconnected: number
+  deferred: number
   errors: string[]
 }
 
@@ -179,14 +259,33 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
   }
 
-  const startedAt = Date.now()
   const admin = createSupabaseAdminClient()
+  const runId = randomUUID()
+
+  // The schedule fires every minute; a slow run must not overlap the next one.
+  // The loser returns immediately and does no work.
+  if (!(await claimRunLock(admin, runId))) {
+    logger.info({ runId }, 'reconcile: previous run still active, skipping')
+    return NextResponse.json({ ok: true, skipped: true, reason: 'run_in_progress' })
+  }
+
+  try {
+    return await runReconcile(admin, runId)
+  } finally {
+    await releaseRunLock(admin, runId)
+  }
+}
+
+async function runReconcile(admin: TypedSupabaseClient, runId: string): Promise<NextResponse> {
+  const startedAt = Date.now()
+  const budgetEndsAt = startedAt + RUN_BUDGET_MS
   const summary: ReconcileSummary = {
     accounts: 0,
     syncedTrades: 0,
     repairedCloses: 0,
     orphanClosed: 0,
     disconnected: 0,
+    deferred: 0,
     errors: [],
   }
 
@@ -206,6 +305,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     await Promise.allSettled(
       accounts.map((account) =>
         adapterLimit(async () => {
+          // Out of time: leave the rest for the next minute instead of a 504.
+          if (Date.now() > budgetEndsAt) {
+            summary.deferred += 1
+            return
+          }
           summary.accounts += 1
           try {
             await reconcileAccount(admin, account, summary)
@@ -219,16 +323,20 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     )
   }
 
-  try {
-    await recomputeMasterStats(admin)
-  } catch (statsError) {
-    summary.errors.push(
-      `master-stats: ${statsError instanceof Error ? statsError.message : 'unknown'}`,
-    )
+  if (Date.now() > budgetEndsAt) {
+    summary.deferred += 1
+  } else {
+    try {
+      await recomputeMasterStats(admin)
+    } catch (statsError) {
+      summary.errors.push(
+        `master-stats: ${statsError instanceof Error ? statsError.message : 'unknown'}`,
+      )
+    }
   }
 
   const durationMs = Date.now() - startedAt
-  logger.info({ ...summary, durationMs }, 'reconcile complete')
+  logger.info({ runId, ...summary, durationMs }, 'reconcile complete')
 
   if (summary.errors.length > 0) {
     await admin.from('webhook_logs').insert({

@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from 'next/server'
 import { z } from 'zod'
-import { createSupabaseServerClient } from '@/lib/supabase/server'
-import { canExecuteLiveTrades } from '@/lib/billing/entitlements'
+import { createSupabaseAdminClient, createSupabaseServerClient } from '@/lib/supabase/server'
+import { canExecuteLiveTrades, isAdminRole } from '@/lib/billing/entitlements'
 import type { SubscriptionPlan, SubscriptionStatus } from '@/types/database'
 
 export const runtime = 'nodejs'
@@ -60,7 +60,22 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           plan: subscriptionRow.plan as SubscriptionPlan,
         }
 
-  if (!canExecuteLiveTrades(subscription)) {
+  // Admins are never gated by billing; read the role with the service role so
+  // RLS cannot hide it.
+  let isAdmin = false
+  try {
+    const admin = createSupabaseAdminClient()
+    const { data: profile } = await admin
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .maybeSingle()
+    isAdmin = isAdminRole(profile?.role)
+  } catch {
+    isAdmin = false
+  }
+
+  if (!canExecuteLiveTrades(subscription, isAdmin)) {
     return NextResponse.json({ error: 'An active subscription is required' }, { status: 403 })
   }
 

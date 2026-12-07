@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { AlertCircle, Link2 } from 'lucide-react'
 import { requireUser } from '@/lib/auth'
-import { getEntitlements } from '@/lib/billing/entitlements'
+import { getViewerEntitlements } from '@/lib/billing/entitlements'
 import { ConnectWizard } from '@/components/connect/connect-wizard'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -19,11 +19,7 @@ export default async function ConnectPage() {
     .select('id, login, broker_server, account_currency, connection_status, is_bot_enabled')
     .order('created_at', { ascending: true })
 
-  const entitlements = getEntitlements(
-    viewer.subscription
-      ? { status: viewer.subscription.status, plan: viewer.subscription.plan }
-      : null,
-  )
+  const entitlements = getViewerEntitlements(viewer)
 
   const connected = accounts ?? []
   const allowed = entitlements.liveTrading ? entitlements.maxLiveAccounts : 1

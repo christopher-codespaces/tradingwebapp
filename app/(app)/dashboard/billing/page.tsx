@@ -5,6 +5,7 @@ import { requireUser } from '@/lib/auth'
 import { BillingClient } from '@/components/billing/billing-client'
 import { Button } from '@/components/ui/button'
 import { activatePaystackPayment } from '@/lib/billing/paystack'
+import { isAdminRole } from '@/lib/billing/entitlements'
 
 export const metadata: Metadata = { title: 'Billing' }
 export const dynamic = 'force-dynamic'
@@ -60,6 +61,7 @@ export default async function BillingPage({
   }
 
   const isSuccess = params.checkout === 'success' || Boolean(reference)
+  const isAdmin = isAdminRole(viewer.profile.role)
 
   return (
     <div className="space-y-5">
@@ -92,13 +94,26 @@ export default async function BillingPage({
         </div>
       )}
 
-      <BillingClient
-        currentPlan={viewer.subscription?.plan ?? 'starter'}
-        currentStatus={viewer.subscription?.status ?? 'none'}
-        provider={viewer.subscription?.provider ?? 'none'}
-        currentPeriodEnd={viewer.subscription?.current_period_end ?? null}
-        subscriptionCurrency={viewer.subscription?.currency ?? 'ZAR'}
-      />
+      {isAdmin ? (
+        <div className="rounded-xl border border-gold/30 bg-gold-muted p-5">
+          <h2 className="text-sm font-semibold text-gold-ink">Admin — comped internal access</h2>
+          <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-foreground">
+            This account is an internal operator. Every bot, account connection, risk control and the
+            master monitor are unlocked without a subscription, so there is nothing to pay for here.
+          </p>
+          <Button asChild size="sm" variant="outline" className="mt-4">
+            <Link href="/admin/master-monitor">Open master monitor</Link>
+          </Button>
+        </div>
+      ) : (
+        <BillingClient
+          currentPlan={viewer.subscription?.plan ?? 'starter'}
+          currentStatus={viewer.subscription?.status ?? 'none'}
+          provider={viewer.subscription?.provider ?? 'none'}
+          currentPeriodEnd={viewer.subscription?.current_period_end ?? null}
+          subscriptionCurrency={viewer.subscription?.currency ?? 'ZAR'}
+        />
+      )}
     </div>
   )
 }

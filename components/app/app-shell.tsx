@@ -9,6 +9,7 @@ import {
   CandlestickChart,
   History,
   Link2,
+  Radio,
   ShieldAlert,
   CreditCard,
   Settings,
@@ -27,6 +28,7 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { href: '/dashboard', label: 'Overview', icon: LayoutDashboard },
+  { href: '/admin/master-monitor', label: 'Master Bot', icon: Radio, adminOnly: true },
   { href: '/dashboard/journal', label: 'Journal', icon: BookOpen },
   { href: '/dashboard/chart', label: 'Chart', icon: CandlestickChart },
   { href: '/dashboard/trades', label: 'Trade History', icon: History },
@@ -40,7 +42,7 @@ export function AppShell({
   appName,
   email: _email,
   fullName: _fullName,
-  isAdmin: _isAdmin,
+  isAdmin,
   planLabel,
   planStatus,
   children,
@@ -56,7 +58,7 @@ export function AppShell({
   const pathname = usePathname()
   const [open, setOpen] = useState(false)
 
-  const visibleItems = navItems
+  const visibleItems = navItems.filter((item) => !item.adminOnly || isAdmin)
 
   const isActive = (href: string) =>
     href === '/dashboard' ? pathname === '/dashboard' : pathname.startsWith(href)
@@ -83,7 +85,21 @@ export function AppShell({
     </nav>
   )
 
-  const planCard = (
+  // Admins are internal operators: they never see an upgrade prompt.
+  const planCard = isAdmin ? (
+    <div className="rounded-2xl bg-ink p-4 text-white">
+      <div className="flex items-center justify-between">
+        <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-gold">
+          ADMIN ACCESS
+        </span>
+        <span className="h-2 w-2 rounded-full bg-success" aria-hidden="true" />
+      </div>
+      <p className="mt-2 text-xs text-white/80">
+        Full internal access — bots, accounts, risk controls and the master monitor. No
+        subscription required.
+      </p>
+    </div>
+  ) : (
     <div className="rounded-2xl bg-ink p-4 text-white">
       <div className="flex items-center justify-between">
         <span className="font-mono text-[10px] uppercase tracking-[0.08em] text-gold">
@@ -94,8 +110,8 @@ export function AppShell({
       <p className="mt-2 text-xs text-white/80">
         {planStatus ?? 'Upgrade to Pro for unlimited MT5 accounts and priority routing.'}
       </p>
-      <Button className="mt-3 w-full bg-gold text-ink hover:bg-gold-hover">
-        Upgrade to Pro
+      <Button asChild className="mt-3 w-full bg-gold text-ink hover:bg-gold-hover">
+        <Link href="/dashboard/billing">Upgrade to Pro</Link>
       </Button>
     </div>
   )

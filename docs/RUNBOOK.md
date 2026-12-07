@@ -71,11 +71,19 @@ ciphertext is stored.
 
 ### `CRON_SECRET`
 1. `openssl rand -hex 32`.
-2. Update the Vercel env var.
-3. Vercel Cron injects `Authorization: Bearer $CRON_SECRET` automatically for
-   project cron jobs. If you call the route from elsewhere, update that caller.
-4. Confirm success: `/api/cron/reconcile` returns `{"ok":true,...}` in the Vercel
-   logs at the next minute boundary.
+2. Update the Vercel env var and redeploy.
+3. The every-minute schedule lives in Supabase (§11) and reads the token from
+   Vault, so rotate it there too:
+   ```sql
+   select vault.update_secret(
+     (select id from vault.secrets where name = 'cron_secret'),
+     '<new value>'
+   );
+   ```
+   No reschedule is needed: the job reads Vault on every run.
+4. Confirm success: `select status_code, created from net._http_response order by
+   id desc limit 5;` shows `200` within two minutes, and the reconcile summary
+   appears in the Vercel logs.
 
 ### MetaApi token / Stripe / Paystack keys
 Rotate in the provider dashboard, update the Vercel env var, redeploy, then
@@ -189,9 +197,13 @@ Rejection reasons returned by the API:
 ## 7. Deployment checklist
 
 1. `npm run lint && npx tsc --noEmit && npm run test && npm run build`.
-2. Run `supabase/migrations/001_init.sql` (idempotent) on the target project.
+2. Run `supabase/migrations/001_init.sql`, `002_journal.sql`,
+   `003_master_monitor.sql` and `003_reconcile_schedule.sql` (all idempotent) on
+   the target project. The last one needs the Vault secrets from §11 first.
 3. Set every variable in `.env.example` in Vercel (Production + Preview).
-4. Vercel → Cron: confirm `/api/cron/reconcile` runs every minute (`vercel.json`).
+4. Schedule: confirm the pg_cron job `reconcile-every-minute` exists (§11).
+   `vercel.json` intentionally has no crons — Hobby rejects anything more
+   frequent than once a day.
 5. Stripe/Paystack webhook endpoints point at `/api/webhooks/billing`.
 6. Promote your own user to admin:
    `update public.profiles set role = 'admin' where email = 'you@example.com';`
@@ -206,4 +218,164 @@ Rejection reasons returned by the API:
 - MetaApi rate limits apply per token; keep `FANOUT_CONCURRENCY` conservative
   (20) as subscriber count grows.
 - The reconcile cron processes at most 200 accounts per minute.
-- Vercel Cron requires the `CRON_SECRET` env var to be present in Production.
+- The reconcile schedule runs from Supabase pg_cron (§11), not `vercel.json`:
+  Vercel Hobby allows only once-a-day crons. `CRON_SECRET` must still be set in
+  Production so the route authorises the call.
+- Hobby functions cap at 300 s; the reconcile route keeps `maxDuration = 60` and
+  stops starting new accounts after 45 s.
+
+---
+
+## 9. Live master bot monitor
+
+`/admin/master-monitor` (admin-only) shows the AWS master's pulse: bot state,
+reason, live balance/equity, today's trades and P&L, all-time win rate and
+profit factor, plus a merged feed of trades and status events. The page and the
+dashboard widget poll `/api/monitor/status` every 10 seconds.
+
+### Data path
+
+```
+GoldM1Scalper_CloudMaster (AWS MT5)
+  ├─ every M1 close ──► POST /api/webhook/bot-heartbeat ──► master_bot_status (singleton)
+  │                                                   └──► master_bot_events (state changes + ORDER_ARMED…)
+  └─ ENTRY / TRAIL_SL / BREAKEVEN / CLOSE ──► POST /api/webhook/master-signal
+```
+
+Both endpoints authenticate with the same `MASTER_WEBHOOK_SECRET`
+(`X-MASTER-SECRET`, or `X-MASTER-TIMESTAMP` + `X-MASTER-SIGNATURE`).
+
+### Heartbeat payload
+
+```json
+{
+  "account_number": "486381041",
+  "balance": 10240.55,
+  "equity": 10251.10,
+  "floating_pnl": 10.55,
+  "bot_state": "SCANNING",
+  "state_reason": "Watching XAUUSD M1 momentum (above 50-EMA, buy side armed)",
+  "daily_trades_used": 1,
+  "max_trades_per_day": 2,
+  "daily_pnl": -12.40,
+  "open_positions": 0,
+  "timestamp": 1796386214000,
+  "event": "HEARTBEAT",
+  "stats": {
+    "total_trades": 42,
+    "winning_trades": 25,
+    "win_rate": 59.52,
+    "profit_factor": 1.84,
+    "net_profit": 640.20,
+    "max_drawdown": 85.00
+  }
+}
+```
+
+`bot_state` is one of `SCANNING`, `IN_TRADE`, `DAILY_LOCKED`,
+`OUTSIDE_SESSION`. `event` is optional (`HEARTBEAT` by default) and accepts
+`ORDER_ARMED`, `BREAKEVEN`, `TRAIL_SL`, `TRADE_CLOSED`, `INFO` for explicit feed
+entries. A `master_bot_events` row is only written when the state or reason
+changes, so one pulse per minute does not flood the feed. Events older than 7
+days are pruned hourly.
+
+A heartbeat older than two minutes is rendered as **No signal from master** in
+the UI — check MetaTrader on the AWS instance, `InpCloudBaseUrl` and the
+WebRequest allow-list.
+
+---
+
+## 10. Creating an admin / monitor login
+
+Sanele's account is a normal Supabase email/password user promoted to
+`role = 'admin'`. Admins can read the monitor, the journal and every operations
+console without a paid subscription.
+
+```bash
+node --env-file=.env.local scripts/create-admin.mjs \
+  <email> '<password at least 12 chars>' "Sanele Biyela"
+```
+
+The script creates the auth user (or resets the password if the email already
+exists), sets `profiles.role = 'admin'` and repairs a missing profile row. It
+uses the service-role key, so run it locally — never from the browser.
+
+SQL fallback (existing user):
+
+```sql
+update public.profiles set role = 'admin' where email = '<email>';
+```
+
+Verify: sign in at `/login`, open `/admin/master-monitor`. A non-admin gets a
+404 on that route and a 403 from `/api/monitor/status`.
+
+---
+
+## 11. Reconcile schedule (Supabase pg_cron + pg_net)
+
+Vercel Hobby only allows cron jobs that run **at most once per day**, so the
+every-minute `/api/cron/reconcile` schedule lives in Postgres instead
+(`supabase/migrations/003_reconcile_schedule.sql`). `pg_net` POSTs to
+`${APP_URL}/api/cron/reconcile` with `Authorization: Bearer $CRON_SECRET`.
+
+### One-time setup (manual)
+
+1. **Store the token in Vault** (Dashboard → SQL editor) using the exact value of
+   the `CRON_SECRET` env var:
+   ```sql
+   select vault.create_secret(
+     '<CRON_SECRET value>',
+     'cron_secret',
+     'Authorization Bearer for /api/cron/reconcile'
+   );
+   ```
+2. **Set the app URL in Vault** — the public HTTPS origin, no trailing slash:
+   ```sql
+   select vault.create_secret(
+     'https://your-app.vercel.app',
+     'app_url',
+     'Public app origin used by the reconcile cron'
+   );
+   ```
+   To change it later:
+   ```sql
+   select vault.update_secret(
+     (select id from vault.secrets where name = 'app_url'),
+     'https://new-origin.example.com'
+   );
+   ```
+3. **Run** `supabase/migrations/003_reconcile_schedule.sql`. It enables
+   `pg_cron` and `pg_net`, seeds the run-lock row and (re)creates the job, and is
+   idempotent. If the SQL editor cannot create the extensions, enable **pg_cron**
+   and **pg_net** under Database → Extensions and run the file again.
+4. **Verify** (the route must already be deployed):
+   ```sql
+   select jobid, jobname, schedule, active from cron.job;
+   select status, return_message, start_time from cron.job_run_details order by start_time desc limit 5;
+   select id, status_code, created from net._http_response order by id desc limit 5;
+   ```
+   A `200` (or `202` while a previous run still holds the lock) plus
+   `{"ok":true,...}` in the Vercel logs means it is wired correctly.
+
+### Pause / resume
+
+- Pause: `select cron.unschedule('reconcile-every-minute');`
+- Resume: re-run the final `cron.schedule(...)` statement from
+  `003_reconcile_schedule.sql` (safe to repeat; it unschedules the old job first).
+- Never put the secret in the job body — `cron.job` stores its command as plain
+  text.
+
+### Why the route is safe to call every minute
+
+- **Overlap guard.** Each invocation claims `system_flags.cron_reconcile_lock`
+  with a compare-and-set on `lockedUntil` (120 s TTL) and releases it in a
+  `finally`. A second caller gets `{ok:true, skipped:true}` and does no work, so
+  two runs cannot reconcile the same trades.
+- **Time budget.** The route stops starting new accounts after 45 s
+  (`maxDuration = 60`) and reports the remainder as `deferred`; the next minute
+  picks them up. All work is state reconciliation (idempotent updates and ticket
+  lookups), so a repeated run is harmless.
+- **Auth.** Only `Authorization: Bearer $CRON_SECRET` (constant-time compare) is
+  accepted; there is no unauthenticated path.
+
+On Vercel Pro, you may move the schedule back into vercel.json.

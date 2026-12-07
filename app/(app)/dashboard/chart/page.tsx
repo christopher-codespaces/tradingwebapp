@@ -2,7 +2,7 @@ import type { Metadata } from 'next'
 import Link from 'next/link'
 import { AlertCircle, Lock, Link2, CandlestickChart } from 'lucide-react'
 import { requireUser } from '@/lib/auth'
-import { getEntitlements } from '@/lib/billing/entitlements'
+import { getViewerEntitlements } from '@/lib/billing/entitlements'
 import { BotChartClient } from '@/components/dashboard/bot-chart-client'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -34,11 +34,7 @@ export default async function BotChartPage() {
   const viewer = await requireUser()
   const supabase = viewer.supabase
 
-  const entitlements = getEntitlements(
-    viewer.subscription
-      ? { status: viewer.subscription.status, plan: viewer.subscription.plan }
-      : null,
-  )
+  const entitlements = getViewerEntitlements(viewer)
 
   // Gate: only paying (active/trialing) users may see what the bot is doing.
   if (!entitlements.liveTrading) {

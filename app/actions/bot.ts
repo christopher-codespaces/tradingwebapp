@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 import { z } from 'zod'
 import { requireUser } from '@/lib/auth'
 import { createSupabaseAdminClient } from '@/lib/supabase/server'
-import { canExecuteLiveTrades, getEntitlements } from '@/lib/billing/entitlements'
+import { canExecuteLiveTrades, getEntitlements, isAdminRole } from '@/lib/billing/entitlements'
 import type { ActionResult } from './account'
 
 const schema = z.object({
@@ -30,8 +30,9 @@ export async function setBotEnabled(input: z.infer<typeof schema>): Promise<Acti
   }
 
   if (parsed.data.enabled) {
-    if (!canExecuteLiveTrades(viewer.subscription)) {
-      const reason = getEntitlements(viewer.subscription).reason ?? 'An active plan is required.'
+    const adminViewer = isAdminRole(viewer.profile.role)
+    if (!canExecuteLiveTrades(viewer.subscription, adminViewer)) {
+      const reason = getEntitlements(viewer.subscription, adminViewer).reason ?? 'An active plan is required.'
       return { ok: false, error: reason }
     }
     if (account.connection_status !== 'connected') {

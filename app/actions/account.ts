@@ -5,7 +5,7 @@ import { z } from 'zod'
 import { requireUser } from '@/lib/auth'
 import { createSupabaseAdminClient } from '@/lib/supabase/server'
 import { encrypt } from '@/lib/crypto/aes'
-import { getEntitlements } from '@/lib/billing/entitlements'
+import { getEntitlements, isAdminRole } from '@/lib/billing/entitlements'
 import { getMt5Adapter } from '@/lib/mt5/tickerall.adapter'
 import { invalidateSymbolCache } from '@/lib/mt5/symbol-map'
 import { logger } from '@/lib/logging'
@@ -47,6 +47,7 @@ export async function saveAccount(input: SaveAccountInput): Promise<ActionResult
   const viewer = await requireUser()
   const entitlements = getEntitlements(
     viewer.subscription ? { status: viewer.subscription.status, plan: viewer.subscription.plan } : null,
+    isAdminRole(viewer.profile.role),
   )
 
   const admin = createSupabaseAdminClient()

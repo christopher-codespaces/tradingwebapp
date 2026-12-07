@@ -30,6 +30,20 @@ export type JournalEntryType = 'SESSION_OPEN' | 'ENTRY' | 'MANAGEMENT' | 'EXIT' 
 export type JournalSession = 'ASIAN' | 'LONDON' | 'NEW_YORK' | 'OFF'
 export type JournalOutcome = 'WIN' | 'LOSS' | 'BREAKEVEN'
 export type JournalStatus = 'draft' | 'published' | 'unpublished'
+export type BotState =
+  | 'SCANNING'
+  | 'DAILY_LOCKED'
+  | 'OUTSIDE_SESSION'
+  | 'IN_TRADE'
+  /** Synthetic UI state used before the first AWS pulse arrives (never stored). */
+  | 'WAITING_FOR_MARKET'
+export type MasterBotEventType =
+  | 'HEARTBEAT'
+  | 'ORDER_ARMED'
+  | 'BREAKEVEN'
+  | 'TRAIL_SL'
+  | 'TRADE_CLOSED'
+  | 'INFO'
 
 export type ProfileRow = {
   id: string
@@ -172,6 +186,33 @@ export type DailyStatsRow = {
   updated_at: string
 }
 
+export type MasterBotStatusRow = {
+  id: number
+  account_number: string | null
+  balance: number | null
+  equity: number | null
+  floating_pnl: number | null
+  bot_state: BotState
+  state_reason: string | null
+  daily_trades_used: number
+  max_trades_per_day: number
+  daily_pnl: number
+  open_positions: number
+  heartbeat_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type MasterBotEventRow = {
+  id: string
+  event_type: MasterBotEventType
+  bot_state: BotState | null
+  message: string | null
+  account_number: string | null
+  payload: Json
+  created_at: string
+}
+
 export type MasterStatsRow = {
   id: number
   win_rate: number
@@ -254,6 +295,8 @@ export type Database = {
       daily_stats: TableDefinition<DailyStatsRow, 'account_id' | 'trade_date'>
       master_trades: TableDefinition<MasterTradeRow, 'master_ticket'>
       master_stats: TableDefinition<MasterStatsRow, never>
+      master_bot_status: TableDefinition<MasterBotStatusRow, never>
+      master_bot_events: TableDefinition<MasterBotEventRow, 'event_type'>
       system_flags: TableDefinition<SystemFlagRow, 'key'>
       webhook_logs: TableDefinition<WebhookLogRow, 'direction' | 'route' | 'status_code'>
       audit_log: TableDefinition<AuditLogRow, 'actor' | 'action'>

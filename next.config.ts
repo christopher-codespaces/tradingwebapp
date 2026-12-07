@@ -15,14 +15,16 @@ function contentSecurityPolicy(): string {
     ? "'self' 'unsafe-inline' 'unsafe-eval'"
     : "'self' 'unsafe-inline'"
 
+  // The TradingView Advanced Chart widget loads tv.js from s3.tradingview.com and
+  // renders into an iframe on tradingview-widget.com.
   return [
     "default-src 'self'",
-    `script-src ${scriptSrc}`,
-    "style-src 'self' 'unsafe-inline'",
+    `script-src ${scriptSrc} https://s3.tradingview.com https://*.tradingview.com`,
+    "style-src 'self' 'unsafe-inline' https://*.tradingview.com",
     "img-src 'self' data: blob: https:",
-    "font-src 'self' data:",
-    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.metaapi.cloud https://mt-client-api-v1.*.agiliumtrade.ai https://api.stripe.com https://api.paystack.co",
-    "frame-src 'self' https://js.stripe.com https://checkout.paystack.com",
+    "font-src 'self' data: https://*.tradingview.com",
+    "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://*.metaapi.cloud https://mt-client-api-v1.*.agiliumtrade.ai https://api.stripe.com https://api.paystack.co https://*.tradingview.com wss://*.tradingview.com",
+    "frame-src 'self' https://js.stripe.com https://checkout.paystack.com https://*.tradingview.com https://*.tradingview-widget.com",
     "frame-ancestors 'none'",
     "object-src 'none'",
     "base-uri 'self'",

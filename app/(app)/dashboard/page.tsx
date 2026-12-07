@@ -3,8 +3,11 @@ import Link from 'next/link'
 import { AlertCircle } from 'lucide-react'
 import { requireUser } from '@/lib/auth'
 import { createSupabaseAdminClient } from '@/lib/supabase/server'
-import { getEntitlements } from '@/lib/billing/entitlements'
+import { getViewerEntitlements } from '@/lib/billing/entitlements'
 import { DashboardClient } from '@/components/dashboard/dashboard-client'
+import { MasterMonitorView } from '@/components/monitor/master-monitor-view'
+import { loadMasterMonitor } from '@/lib/monitor/load'
+import type { MasterMonitorPayload } from '@/lib/monitor/types'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { todayUtc } from '@/lib/utils'
@@ -111,13 +114,10 @@ export default async function DashboardPage({
     }
   })
 
-  const entitlements = getEntitlements(
-    viewer.subscription
-      ? { status: viewer.subscription.status, plan: viewer.subscription.plan }
-      : null,
-  )
+  const entitlements = getViewerEntitlements(viewer)
 
   let killSwitch = false
+  let masterMonitor: MasterMonitorPayload | null = null
   try {
     const admin = createSupabaseAdminClient()
     const { data } = await admin
@@ -134,6 +134,11 @@ export default async function DashboardPage({
               ? (value as { enabled?: unknown }).enabled
               : false,
           )
+
+    // Admin/monitor accounts get the live master pulse right on the overview.
+    if (viewer.profile.role === 'admin') {
+      masterMonitor = await loadMasterMonitor(admin)
+    }
   } catch {
     killSwitch = false
   }
@@ -150,6 +155,7 @@ export default async function DashboardPage({
           Payment received. Account: {viewer.email} · Status: {viewer.subscription?.status ?? 'none'} · Plan: {viewer.subscription?.plan ?? 'starter'}. {viewer.subscription?.status === 'active' || viewer.subscription?.status === 'trialing' ? 'Live trading is unlocked.' : 'Live trading is still locked — please contact support.'}
         </div>
       )}
+      {masterMonitor && <MasterMonitorView initial={masterMonitor} variant="compact" />}
       <DashboardClient
       view={{
         accounts: accountViews,
