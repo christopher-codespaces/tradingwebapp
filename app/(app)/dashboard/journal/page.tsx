@@ -3,10 +3,13 @@ import { getViewerEntitlements } from '@/lib/billing/entitlements'
 import { Lock } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import Link from 'next/link'
-import type { JournalEntryRow } from '@/types/database'
+import { createSupabaseAdminClient } from '@/lib/supabase/server'
+import { JOURNAL_FEED_LIMIT, loadJournalEvents } from '@/lib/journal/events'
+import { JournalFeed } from '@/components/journal/journal-feed'
+import type { BotJournalEventRow } from '@/types/database'
 
 export const dynamic = 'force-dynamic'
-export const metadata = { title: 'Bot Journal' }
+export const metadata = { title: 'Trader Journal' }
 
 export default async function JournalPage() {
   const viewer = await requireUser()
@@ -15,15 +18,16 @@ export default async function JournalPage() {
   if (!entitlements.liveTrading) {
     return (
       <div className="space-y-5">
-        <h1 className="font-serif text-3xl tracking-[-0.02em]">Bot Journal</h1>
+        <h1 className="font-serif text-3xl tracking-[-0.02em]">Trader Journal</h1>
         <div className="flex flex-col items-center justify-center gap-4 rounded-2xl border border-dashed border-border bg-surface/50 px-6 py-16 text-center">
           <span className="flex h-12 w-12 items-center justify-center rounded-full border border-gold/30 bg-gold/10 text-gold-ink">
             <Lock className="h-5 w-5" aria-hidden="true" />
           </span>
           <div className="max-w-md space-y-1">
-            <p className="text-sm font-semibold">Unlock the Bot Journal</p>
+            <p className="text-sm font-semibold">Unlock the Trader Journal</p>
             <p className="text-xs text-text-muted">
-              The journal is available on an active plan. Read the bot&apos;s trade-by-trade diary.
+              The live journal is available on an active plan. Read every scan, skip, entry and exit
+              in plain English as the bot makes the decision.
             </p>
           </div>
           <Button asChild>
@@ -34,49 +38,34 @@ export default async function JournalPage() {
     )
   }
 
-  const { data } = await viewer.supabase
-    .from('journal_entries')
-    .select('*')
-    .eq('status', 'published')
-    .order('created_at', { ascending: false })
-    .limit(50)
-
-  const entries = (data ?? []) as JournalEntryRow[]
+  let entries: BotJournalEventRow[] = []
+  try {
+    const admin = createSupabaseAdminClient()
+    entries = await loadJournalEvents(admin, 'goldm1_master', 'ALL', JOURNAL_FEED_LIMIT)
+  } catch {
+    // The feed component retries on its own; render the live shell regardless.
+    entries = []
+  }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="font-serif text-3xl tracking-[-0.02em]">Bot Journal</h1>
-        <p className="mt-1 text-sm text-text-muted">
-          A running diary of what the bot did and why, written from its own logged data.
-        </p>
+    <div className="space-y-5">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
+        <div>
+          <div className="flex items-center gap-2">
+            <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden="true" />
+            <p className="font-mono text-[10px] uppercase tracking-[0.12em] text-text-muted">
+              GoldM1Scalper · XAUUSD M1
+            </p>
+          </div>
+          <h1 className="mt-1 font-serif text-3xl tracking-[-0.02em]">Trader Journal</h1>
+          <p className="mt-1 max-w-2xl text-sm text-text-muted">
+            What the bot saw, why it skipped a candle, why it took the trade and how the trade ended —
+            streamed live from the AWS master.
+          </p>
+        </div>
       </div>
 
-      {entries.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-border bg-surface/50 px-6 py-16 text-center text-sm text-text-muted">
-          No journal entries yet. The bot will start writing as soon as it trades.
-        </div>
-      ) : (
-        <div className="space-y-4">
-          {entries.map((entry) => (
-            <article key={entry.id} className="rounded-2xl border border-border bg-surface p-6 shadow-card">
-              <div className="flex items-center gap-2 text-[11px] text-text-faint">
-                <span className="font-mono uppercase tracking-[0.08em]">{entry.entry_type}</span>
-                {entry.session && (
-                  <span className="font-mono uppercase tracking-[0.08em]">· {entry.session}</span>
-                )}
-                <span className="ml-auto font-mono">{new Date(entry.created_at).toLocaleString()}</span>
-              </div>
-              <h2 className="mt-2 font-serif text-xl tracking-[-0.02em]">{entry.headline}</h2>
-              <p className="mt-2 text-sm leading-relaxed text-text">{entry.body}</p>
-              <p className="mt-4 border-t border-border pt-3 text-[10px] text-text-faint">
-                Written automatically from the bot&apos;s logged data. Journal of past activity, not
-                financial advice.
-              </p>
-            </article>
-          ))}
-        </div>
-      )}
+      <JournalFeed initialEntries={entries} botId="goldm1_master" />
     </div>
   )
 }

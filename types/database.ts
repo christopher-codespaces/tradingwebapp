@@ -30,6 +30,7 @@ export type JournalEntryType = 'SESSION_OPEN' | 'ENTRY' | 'MANAGEMENT' | 'EXIT' 
 export type JournalSession = 'ASIAN' | 'LONDON' | 'NEW_YORK' | 'OFF'
 export type JournalOutcome = 'WIN' | 'LOSS' | 'BREAKEVEN'
 export type JournalStatus = 'draft' | 'published' | 'unpublished'
+export type JournalCategory = 'SCAN' | 'SKIP' | 'ARMED' | 'ENTRY' | 'TRAIL' | 'WIN' | 'LOSS' | 'LOCK'
 export type BotState =
   | 'SCANNING'
   | 'DAILY_LOCKED'
@@ -174,6 +175,22 @@ export type JournalEntryRow = {
   created_at: string
 }
 
+export type BotJournalEventRow = {
+  id: string
+  bot_id: string
+  occurred_at: string
+  category: JournalCategory
+  headline: string
+  detail: string | null
+  price: number | null
+  ema50: number | null
+  atr: number | null
+  volume_ratio: number | null
+  spread: number | null
+  pnl: number | null
+  created_at: string
+}
+
 export type DailyStatsRow = {
   id: string
   account_id: string
@@ -302,6 +319,10 @@ export type Database = {
       audit_log: TableDefinition<AuditLogRow, 'actor' | 'action'>
       processed_billing_events: TableDefinition<ProcessedBillingEventRow, 'id' | 'provider'>
       journal_entries: TableDefinition<JournalEntryRow, 'entry_type' | 'trade_date' | 'headline' | 'body'>
+      bot_journal_events: TableDefinition<
+        BotJournalEventRow,
+        'bot_id' | 'occurred_at' | 'category' | 'headline'
+      >
     }
     Views: {
       mt5_accounts_safe: {

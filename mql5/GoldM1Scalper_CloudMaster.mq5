@@ -12,6 +12,8 @@
 //|        - POST /api/webhook/bot-heartbeat  every M1 close          |
 //|        - POST /api/webhook/master-signal  ENTRY / TRAIL_SL /      |
 //|          BREAKEVEN / CLOSE                                        |
+//|        - POST /api/webhook/journal       plain-English trader      |
+//|          journal (batched skips, instant key events)               |
 //|                                                                  |
 //|  Self-contained: no include files beyond the standard library.   |
 //|  Every network failure is logged and queued; trading never waits |
@@ -70,6 +72,11 @@ input int      InpHistorySyncDays        = 30;       // History sync window (day
 input int      InpHistorySyncMax         = 200;      // Max closed trades to sync on start-up
 input bool     InpVerboseLog             = true;     // Print every send/failure
 
+input group "Trader journal streaming"
+input bool     InpJournalCloudEnabled    = true;     // Stream decisions to the web journal
+input int      InpJournalBatchSize       = 8;        // Buffer size before a batch is posted
+input int      InpJournalSkipRepeatSeconds = 300;    // Re-send an unchanged skip reason (seconds)
+
 //============================= GLOBALS ==============================
 CTrade   trade;
 int      atrHandle = INVALID_HANDLE;
@@ -95,6 +102,14 @@ int      g_cloudQueueCount = 0;
 long     g_sequence        = 0;
 ulong    g_lastSlTicket    = 0;
 double   g_lastSlSent      = 0.0;
+
+// Journal buffer + skip/lock throttles
+string   g_journalEntries[];
+int      g_journalCount      = 0;
+string   g_lastSkipReason    = "";
+datetime g_lastSkipPostTime  = 0;
+string   g_lastLockReason    = "";
+datetime g_lastLockPostTime  = 0;
 
 //============================= HELPERS ==============================
 void Journal(string msg)
@@ -235,44 +250,103 @@ bool EmaValue(double &value)
    return true;
 }
 
-bool MomentumFilterOK(int &dir)
+bool MomentumFilterOK(int &dir, string &skipKey, string &skipText)
 {
    dir = 0;
+   skipKey = "";
+   skipText = "";
+
    int need = InpMicroLookback + InpVolAvgBars + 5;
    int minBars = InpMicroLookback + InpVolAvgBars + 2;
-   if(CopyHigh(g_symbol, PERIOD_M1, 0, need, highBuf) < minBars) return false;
-   if(CopyLow(g_symbol, PERIOD_M1, 0, need, lowBuf) < minBars) return false;
-   if(CopyOpen(g_symbol, PERIOD_M1, 0, need, openBuf) < minBars) return false;
-   if(CopyClose(g_symbol, PERIOD_M1, 0, need, closeBuf) < minBars) return false;
-   if(CopyTickVolume(g_symbol, PERIOD_M1, 0, need, volBuf) < minBars) return false;
-   if(CopyBuffer(atrHandle, 0, 0, need, atrBuf) < minBars) return false;
+   bool copied = CopyHigh(g_symbol, PERIOD_M1, 0, need, highBuf) >= minBars
+              && CopyLow(g_symbol, PERIOD_M1, 0, need, lowBuf) >= minBars
+              && CopyOpen(g_symbol, PERIOD_M1, 0, need, openBuf) >= minBars
+              && CopyClose(g_symbol, PERIOD_M1, 0, need, closeBuf) >= minBars
+              && CopyTickVolume(g_symbol, PERIOD_M1, 0, need, volBuf) >= minBars
+              && CopyBuffer(atrHandle, 0, 0, need, atrBuf) >= minBars;
+   if(!copied)
+   {
+      skipKey = "warmup";
+      skipText = "Skipped: not enough fresh M1 history yet — still warming up";
+      return false;
+   }
 
    int iH = BarIndex(highBuf, 1);
    int iL = BarIndex(lowBuf, 1);
    int iO = BarIndex(openBuf, 1);
    int iC = BarIndex(closeBuf, 1);
    int iV = BarIndex(volBuf, 1);
-   if(iH < 1 || iL < 1 || iO < 1 || iC < 1 || iV < 1) return false;
+   if(iH < 1 || iL < 1 || iO < 1 || iC < 1 || iV < 1)
+   {
+      skipKey = "warmup";
+      skipText = "Skipped: not enough fresh M1 history yet — still warming up";
+      return false;
+   }
+
+   double point = SymbolInfoDouble(g_symbol, SYMBOL_POINT);
+   if(point <= 0) point = _Point;
 
    double range = highBuf[iH] - lowBuf[iL];
-   if(range <= 0) return false;
+   if(range <= 0)
+   {
+      skipKey = "no-range";
+      skipText = "Skipped M1 bar: no range — the candle opened and closed flat";
+      return false;
+   }
 
    double atr = atrBuf[BarIndex(atrBuf, 1)];
-   if(atr <= 0) return false;
-   if(range < InpMinATRMult * atr) return false;
+   if(atr <= 0)
+   {
+      skipKey = "no-atr";
+      skipText = "Skipped M1 bar: ATR is unavailable, so risk sizing is unsafe";
+      return false;
+   }
+   if(range < InpMinATRMult * atr)
+   {
+      skipKey = "small-range";
+      skipText = "Skipped M1 bar: range " + DoubleToString(range / point, 0) + " pts is under " +
+                 DoubleToString(InpMinATRMult, 1) + "x ATR (" + DoubleToString(atr / point, 0) +
+                 " pts) — no real momentum";
+      return false;
+   }
 
    long sumVol = 0;
    for(int i = 2; i < 2 + InpVolAvgBars; i++) sumVol += volBuf[BarIndex(volBuf, i)];
    double avgVol = (double)sumVol / (double)InpVolAvgBars;
-   if(avgVol <= 0) return false;
-   if((double)volBuf[iV] < InpMinVolMult * avgVol) return false;
+   if(avgVol <= 0)
+   {
+      skipKey = "no-volume";
+      skipText = "Skipped M1 bar: tick-volume average is unavailable";
+      return false;
+   }
+
+   double volRatio = (double)volBuf[iV] / avgVol;
+   if(volRatio < InpMinVolMult)
+   {
+      skipKey = "low-volume";
+      skipText = "Skipped M1 bar: low volume (" + DoubleToString(volRatio, 2) +
+                 "x avg) — avoided choppy sideways market";
+      return false;
+   }
 
    double body = MathAbs(closeBuf[iC] - openBuf[iO]);
-   if(body < (InpBodyPctMin / 100.0) * range) return false;
+   if(body < (InpBodyPctMin / 100.0) * range)
+   {
+      skipKey = "weak-body";
+      skipText = "Skipped M1 bar: body only " +
+                 IntegerToString((int)MathRound(100.0 * body / range)) +
+                 "% of the range — an indecision candle, not displacement";
+      return false;
+   }
 
    if(closeBuf[iC] > openBuf[iO]) dir = 1;
    else if(closeBuf[iC] < openBuf[iO]) dir = -1;
-   else return false;
+   else
+   {
+      skipKey = "doji";
+      skipText = "Skipped M1 bar: close matched the open — no directional conviction";
+      return false;
+   }
 
    return true;
 }
@@ -337,6 +411,7 @@ string Cloud_TrimSlash(const string value)
 string Cloud_SignalUrl()    { return Cloud_TrimSlash(InpCloudBaseUrl) + "/api/webhook/master-signal"; }
 string Cloud_HeartbeatUrl() { return Cloud_TrimSlash(InpCloudBaseUrl) + "/api/webhook/bot-heartbeat"; }
 string Cloud_SyncHistoryUrl() { return Cloud_TrimSlash(InpCloudBaseUrl) + "/api/webhook/sync-history"; }
+string Cloud_JournalUrl()  { return Cloud_TrimSlash(InpCloudBaseUrl) + "/api/webhook/journal"; }
 
 string Cloud_JsonEscape(const string value)
 {
@@ -762,6 +837,141 @@ void Cloud_SendHeartbeat(const string eventType = "HEARTBEAT", const string mess
    Cloud_Send(Cloud_HeartbeatUrl(), Cloud_BuildHeartbeat(eventType, message));
 }
 
+//----- Trader journal (plain-English decision stream) -----
+// Skip entries are throttled: a reason is posted when it changes and then at
+// most once per InpJournalSkipRepeatSeconds, so a quiet weekend cannot flood
+// the web feed. Key events (armed / entry / trail / win / loss) post at once.
+
+void Journal_Snapshot(double &ema, double &atr, double &volRatio)
+{
+   ema = 0.0;
+   atr = 0.0;
+   volRatio = 0.0;
+
+   double value = 0.0;
+   if(EmaValue(value) && value > 0.0) ema = value;
+
+   double atrValues[];
+   if(atrHandle != INVALID_HANDLE && CopyBuffer(atrHandle, 0, 0, 1, atrValues) > 0)
+      atr = atrValues[0];
+
+   long vol[];
+   int need = InpVolAvgBars + 2;
+   if(CopyTickVolume(g_symbol, PERIOD_M1, 0, need, vol) >= need)
+   {
+      int current = ArraySize(vol) - 1;
+      long sum = 0;
+      for(int i = current - 1; i >= current - InpVolAvgBars && i >= 0; i--)
+         sum += vol[i];
+      double average = (double)sum / (double)InpVolAvgBars;
+      if(average > 0.0)
+         volRatio = (double)vol[current] / average;
+   }
+}
+
+string Journal_Field(const double value, const int digits)
+{
+   if(value <= 0.0) return "null";
+   return DoubleToString(value, digits);
+}
+
+string Journal_BuildEntry(const string category, const string headline, const string detail,
+                          const double eventPrice, const double ema, const double atr,
+                          const double volRatio, const double pnl)
+{
+   int digits = (int)SymbolInfoInteger(g_symbol, SYMBOL_DIGITS);
+   if(digits <= 0) digits = _Digits;
+
+   string body = "{";
+   body += "\"timestamp\":" + Cloud_NowMs() + ",";
+   body += "\"category\":\"" + category + "\",";
+   body += "\"headline\":\"" + Cloud_JsonEscape(headline) + "\",";
+   body += "\"detail\":\"" + Cloud_JsonEscape(detail) + "\",";
+   body += "\"price\":" + Journal_Field(eventPrice, digits) + ",";
+   body += "\"ema50\":" + Journal_Field(ema, digits) + ",";
+   body += "\"atr\":" + Journal_Field(atr, digits) + ",";
+   body += "\"volume_ratio\":" + (volRatio > 0.0 ? DoubleToString(volRatio, 2) : "null") + ",";
+   body += "\"spread\":" + IntegerToString((int)SymbolInfoInteger(g_symbol, SYMBOL_SPREAD)) + ",";
+   body += "\"pnl\":" + DoubleToString(pnl, 2);
+   body += "}";
+   return body;
+}
+
+void Journal_Flush()
+{
+   if(g_journalCount == 0) return;
+   if(!InpJournalCloudEnabled || !Cloud_Tradable()) return;
+
+   string entries = "";
+   for(int i = 0; i < g_journalCount; i++)
+   {
+      if(i > 0) entries += ",";
+      entries += g_journalEntries[i];
+   }
+
+   string payload = "{\"bot_id\":\"goldm1_master\",\"entries\":[" + entries + "]}";
+   // Cloud_Send queues the batch on a transport failure, so clearing here is
+   // safe: a delivered batch is mirrored and a failed one is retried later.
+   Cloud_Send(Cloud_JournalUrl(), payload);
+   ArrayResize(g_journalEntries, 0);
+   g_journalCount = 0;
+}
+
+void Journal_Push(const string entry)
+{
+   if(!InpJournalCloudEnabled || !Cloud_Tradable()) return;
+   ArrayResize(g_journalEntries, g_journalCount + 1);
+   g_journalEntries[g_journalCount] = entry;
+   g_journalCount++;
+   if(g_journalCount >= MathMax(1, InpJournalBatchSize)) Journal_Flush();
+}
+
+void Journal_Event(const string category, const string headline, const string detail,
+                   const double eventPrice, const double ema, const double atr,
+                   const double volRatio, const double pnl)
+{
+   Journal_Push(Journal_BuildEntry(category, headline, detail, eventPrice, ema, atr, volRatio, pnl));
+}
+
+void Journal_Now(const string category, const string headline, const string detail,
+                 const double eventPrice, const double ema, const double atr,
+                 const double volRatio, const double pnl)
+{
+   Journal_Event(category, headline, detail, eventPrice, ema, atr, volRatio, pnl);
+   Journal_Flush();
+}
+
+bool Journal_ThrottleOK(string &lastReason, datetime &lastTime, const string reason)
+{
+   datetime now = TimeCurrent();
+   int repeat = MathMax(30, InpJournalSkipRepeatSeconds);
+   if(reason != lastReason || lastTime == 0 || (int)(now - lastTime) >= repeat)
+   {
+      lastReason = reason;
+      lastTime = now;
+      return true;
+   }
+   return false;
+}
+
+void Journal_Skip(const string reasonKey, const string headline, const string detail)
+{
+   if(!InpJournalCloudEnabled) return;
+   if(!Journal_ThrottleOK(g_lastSkipReason, g_lastSkipPostTime, reasonKey)) return;
+   double ema = 0.0, atr = 0.0, volRatio = 0.0;
+   Journal_Snapshot(ema, atr, volRatio);
+   Journal_Now("SKIP", headline, detail, SymbolInfoDouble(g_symbol, SYMBOL_BID), ema, atr, volRatio, 0.0);
+}
+
+void Journal_Lock(const string reasonKey, const string headline, const string detail)
+{
+   if(!InpJournalCloudEnabled) return;
+   if(!Journal_ThrottleOK(g_lastLockReason, g_lastLockPostTime, reasonKey)) return;
+   double ema = 0.0, atr = 0.0, volRatio = 0.0;
+   Journal_Snapshot(ema, atr, volRatio);
+   Journal_Now("LOCK", headline, detail, SymbolInfoDouble(g_symbol, SYMBOL_BID), ema, atr, volRatio, 0.0);
+}
+
 //----- Historical trade sync (MT5 History tab -> web app) -----
 string Cloud_IsoTime(const datetime value)
 {
@@ -1018,20 +1228,65 @@ void TryEntry()
    {
       Journal("Skipped: daily lock active (trades=" + IntegerToString(g_tradesToday) + "/" +
               IntegerToString(InpMaxTradesPerDay) + ", P&L=" + DoubleToString(g_dailyProfit, 2) + ").");
+
+      string lockKey = "daily-limit";
+      string lockHeadline = "Stood down: daily trade limit reached (" +
+                            IntegerToString(g_tradesToday) + "/" +
+                            IntegerToString(InpMaxTradesPerDay) + ")";
+      string lockDetail = "No new orders today. The bot protects the account after its planned " +
+                          "number of trades; it resumes on the next trading day.";
+      if(g_tradesToday < InpMaxTradesPerDay)
+      {
+         if(g_dailyProfit >= InpDailyProfitTargetUSD)
+         {
+            lockKey = "daily-profit";
+            lockHeadline = "Stood down: daily profit target hit (" + Money(g_dailyProfit) + ")";
+            lockDetail = "The day is green, so the bot locks in the result and stops trading " +
+                         "instead of giving it back.";
+         }
+         else
+         {
+            lockKey = "daily-loss";
+            lockHeadline = "Stood down: daily max loss hit (" + Money(g_dailyProfit) + ")";
+            lockDetail = "The daily risk budget is used up. The bot stays flat to protect the " +
+                         "account until tomorrow.";
+         }
+      }
+      Journal_Lock(lockKey, lockHeadline, lockDetail);
       return;
    }
    if(!InSession())
+   {
+      MqlDateTime nowDt;
+      TimeToStruct(TimeCurrent(), nowDt);
+      Journal_Skip("outside-session",
+                   "Skipped: outside the London / New York session",
+                   "Broker time is " + Two(nowDt.hour) + ":" + Two(nowDt.min) + ", outside " +
+                   Two(InpSessionStartHour) + ":00-" + Two(InpSessionEndHour) +
+                   ":00. Thin liquidity is not traded.");
       return;
+   }
    if(!SpreadOK())
    {
-      Journal("Skipped: spread " + IntegerToString((int)SymbolInfoInteger(g_symbol, SYMBOL_SPREAD)) +
+      int currentSpread = (int)SymbolInfoInteger(g_symbol, SYMBOL_SPREAD);
+      Journal("Skipped: spread " + IntegerToString(currentSpread) +
               " pts > max " + IntegerToString(InpMaxSpreadPoints) + ".");
+      Journal_Skip("wide-spread",
+                   "Skipped: spread too wide (" + IntegerToString(currentSpread) + " pts)",
+                   "Broker spread is above the " + IntegerToString(InpMaxSpreadPoints) +
+                   "-pt cap, so the entry cost would eat the edge.");
       return;
    }
 
    int dir = 0;
-   if(!MomentumFilterOK(dir))
+   string skipKey = "";
+   string skipText = "";
+   if(!MomentumFilterOK(dir, skipKey, skipText))
+   {
+      Journal_Skip(skipKey, skipText,
+                   "No order placed. The entry filter rejected this candle, so the bot stays flat.");
       return;
+   }
 
    double point = SymbolInfoDouble(g_symbol, SYMBOL_POINT);
    double ask = SymbolInfoDouble(g_symbol, SYMBOL_ASK);
@@ -1044,11 +1299,24 @@ void TryEntry()
    if(InpUseEmaTrend)
    {
       if(!EmaValue(ema) || ema <= 0.0)
-         return; // No trend reference yet: never arm blind.
+      {
+         // No trend reference yet: never arm blind.
+         Journal_Skip("no-ema",
+                      "Skipped: 50-EMA has no value yet",
+                      "Without a trend reference the bot will not arm stop orders blind.");
+         return;
+      }
       allowBuy = (bid > ema);
       allowSell = (bid < ema);
       if(!allowBuy && !allowSell)
-         return; // Price is sitting exactly on the EMA: no edge.
+      {
+         // Price is sitting exactly on the EMA: no edge.
+         Journal_Skip("on-ema",
+                      "Skipped: price is sitting on the 50-EMA",
+                      "Price " + Px(bid) + " is level with the 50-EMA " + Px(ema) +
+                      " — no trend edge in either direction.");
+         return;
+      }
    }
 
    if(InpUsePendingStopOrders)
@@ -1059,7 +1327,13 @@ void TryEntry()
          ulong t = OrderGetTicket(i);
          if(OrderGetString(ORDER_SYMBOL) != g_symbol) continue;
          if((long)OrderGetInteger(ORDER_MAGIC) != InpMagic) continue;
-         return; // A pending order is already armed.
+
+         // A pending order is already armed.
+         Journal_Skip("already-armed",
+                      "Waiting: a stop order is already armed",
+                      "Order #" + IntegerToString((long)t) +
+                      " is live, so the bot waits for it to trigger or expire instead of stacking another setup.");
+         return;
       }
 
       double mh = MicroHigh();
@@ -1113,13 +1387,38 @@ void TryEntry()
       }
 
       if(armed != "")
+      {
          Cloud_SendHeartbeat("ORDER_ARMED", "Order armed: " + armed);
+
+         double emaNow = 0.0, atrNow = 0.0, volNow = 0.0;
+         Journal_Snapshot(emaNow, atrNow, volNow);
+         string bias = (emaNow > 0.0 && bid > emaNow) ? "above" : "below";
+         string armedDetail = "Momentum candle closed " + (dir > 0 ? "up" : "down") +
+                              " with " + DoubleToString(volNow, 2) + "x volume and price is " +
+                              bias + " the 50-EMA. OCO stops bracket the " +
+                              DoubleToString(InpMicroLookback, 0) + "-bar range (high " + Px(mh) +
+                              " / low " + Px(ml) + ") and expire in " +
+                              IntegerToString(InpPendingExpireBars) + " M1 bars.";
+         Journal_Now("ARMED", "Armed " + armed, armedDetail, bid, emaNow, atrNow, volNow, 0.0);
+      }
       return;
    }
 
    // Market entry on displacement.
-   if(dir == 1 && !allowBuy) return;
-   if(dir == -1 && !allowSell) return;
+   if(dir == 1 && !allowBuy)
+   {
+      Journal_Skip("against-ema",
+                   "Skipped: BUY momentum against the 50-EMA trend",
+                   "The candle pushed up but price is below the 50-EMA, so the trend filter blocked the trade.");
+      return;
+   }
+   if(dir == -1 && !allowSell)
+   {
+      Journal_Skip("against-ema",
+                   "Skipped: SELL momentum against the 50-EMA trend",
+                   "The candle pushed down but price is above the 50-EMA, so the trend filter blocked the trade.");
+      return;
+   }
 
    double lots = CalcLots(InpInitialSLPoints);
    if(lots <= 0)
@@ -1180,6 +1479,24 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
          g_lastSlSent = sl;
          Cloud_SendHeartbeat("INFO", "Entry filled: " + side + " " + DoubleToString(volume, 2) +
                                       " @ " + Px(price));
+
+         string entryComment = HistoryDealGetString(trans.deal, DEAL_COMMENT);
+         bool stopFill = (StringFind(entryComment, "stop") >= 0);
+         double emaNow = 0.0, atrNow = 0.0, volNow = 0.0;
+         Journal_Snapshot(emaNow, atrNow, volNow);
+         string biasText = "flat";
+         if(emaNow > 0.0) biasText = (price > emaNow) ? "above the 50-EMA (bullish)" : "below the 50-EMA (bearish)";
+         string entryDetail = (stopFill
+                              ? "The armed stop order triggered as price broke the micro-structure level."
+                              : "Momentum displacement triggered a market entry.") +
+                              string(" Filled ") + DoubleToString(volume, 2) + " lots at " + Px(price) +
+                              ", stop " + (sl > 0.0 ? Px(sl) : "managed") +
+                              ", price is " + biasText + ", tick volume " +
+                              (volNow > 0.0 ? DoubleToString(volNow, 2) + "x average." : "normal.");
+         Journal_Now("ENTRY",
+                     (stopFill ? "Stop order filled: " : "Market entry: ") + side + " " +
+                     DoubleToString(volume, 2) + " lots @ " + Px(price),
+                     entryDetail, price, emaNow, atrNow, volNow, 0.0);
       }
       else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_INOUT)
       {
@@ -1193,6 +1510,60 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
          RecomputeDaily();
          Cloud_SendHeartbeat("TRADE_CLOSED", "Trade #" + IntegerToString((long)positionId) + " closed at " +
                                              Px(price) + " (" + Money(profit) + ")");
+
+         int dealReason = (int)HistoryDealGetInteger(trans.deal, DEAL_REASON);
+         string exitLabel = "Closed by the EA";
+         if(dealReason == DEAL_REASON_SL) exitLabel = "Stop loss hit";
+         else if(dealReason == DEAL_REASON_TP) exitLabel = "Take profit hit";
+         else if(dealReason == DEAL_REASON_SO) exitLabel = "Stop out";
+
+         bool won = (profit >= 0.0);
+         string outcome = won ? "WIN" : "LOSS";
+         string sizeText = DoubleToString(volume, 2) + " lots";
+         string exitDetail;
+         if(won && dealReason == DEAL_REASON_SL)
+            exitDetail = "The trailing stop locked the gain as price kept moving in our favour. " +
+                         sizeText + " closed at " + Px(price) + " for " + Money(profit) +
+                         " net after swap and commission.";
+         else if(won && dealReason == DEAL_REASON_TP)
+            exitDetail = "Price reached the profit target. " + sizeText + " closed at " + Px(price) +
+                         " for " + Money(profit) + " net after swap and commission.";
+         else if(!won && dealReason == DEAL_REASON_SL)
+            exitDetail = "A reversal ran through the stop at " + Px(price) + ". " + sizeText +
+                         " closed for " + Money(profit) + " net after swap and commission, before " +
+                         "the trade could extend.";
+         else
+            exitDetail = "The position closed at " + Px(price) + " for " + Money(profit) +
+                         " net after swap and commission.";
+
+         double emaNow = 0.0, atrNow = 0.0, volNow = 0.0;
+         Journal_Snapshot(emaNow, atrNow, volNow);
+         Journal_Now(outcome,
+                     exitLabel + " (" + (profit >= 0.0 ? "+" : "") + Money(profit) + ")",
+                     exitDetail, price, emaNow, atrNow, volNow, profit);
+
+         if(DailyLocked())
+         {
+            string afterKey = "daily-trades";
+            string afterHeadline = "Day locked after " + IntegerToString(g_tradesToday) + "/" +
+                                   IntegerToString(InpMaxTradesPerDay) + " trades";
+            string afterDetail = "Daily P&L is " + Money(g_dailyProfit) +
+                                 ". The bot will not open another position until the next trading day.";
+            if(g_tradesToday < InpMaxTradesPerDay)
+            {
+               if(g_dailyProfit >= InpDailyProfitTargetUSD)
+               {
+                  afterKey = "daily-profit";
+                  afterHeadline = "Day locked: profit target reached (" + Money(g_dailyProfit) + ")";
+               }
+               else
+               {
+                  afterKey = "daily-loss";
+                  afterHeadline = "Day locked: max daily loss reached (" + Money(g_dailyProfit) + ")";
+               }
+            }
+            Journal_Lock(afterKey, afterHeadline, afterDetail);
+         }
       }
       return;
    }
@@ -1225,11 +1596,29 @@ void OnTradeTransaction(const MqlTradeTransaction &trans,
       {
          Cloud_Send(Cloud_SignalUrl(), Cloud_BuildSignal("BREAKEVEN", trans.position, side, price, newSl, tp, lots));
          Cloud_SendHeartbeat("BREAKEVEN", "Breakeven locked at " + Px(newSl) + " · #" + IntegerToString((long)trans.position));
+
+         double emaNow = 0.0, atrNow = 0.0, volNow = 0.0;
+         Journal_Snapshot(emaNow, atrNow, volNow);
+         Journal_Now("TRAIL", "Breakeven locked at " + Px(newSl),
+                     "The trade moved " + IntegerToString(InpBreakevenTriggerPts) +
+                     " pts in our favour, so the stop moved to entry " + Px(entryPrice) +
+                     " plus " + IntegerToString(InpBreakevenLockPts) +
+                     " pts. From here a reversal cannot turn this into a loss.",
+                     price, emaNow, atrNow, volNow, 0.0);
       }
       else
       {
          Cloud_Send(Cloud_SignalUrl(), Cloud_BuildSignal("TRAIL_SL", trans.position, side, price, newSl, tp, lots));
          Cloud_SendHeartbeat("TRAIL_SL", "Trailing stop moved to " + Px(newSl) + " · #" + IntegerToString((long)trans.position));
+
+         double lockedPts = (side == "BUY") ? (newSl - entryPrice) / point : (entryPrice - newSl) / point;
+         double emaNow = 0.0, atrNow = 0.0, volNow = 0.0;
+         Journal_Snapshot(emaNow, atrNow, volNow);
+         Journal_Now("TRAIL", "Trailing stop moved to " + Px(newSl),
+                     "Price extended in our favour, so the stop trailed to " + Px(newSl) +
+                     ", locking roughly " + DoubleToString(lockedPts, 0) +
+                     " pts of profit if the move reverses.",
+                     price, emaNow, atrNow, volNow, 0.0);
       }
 
       g_lastSlTicket = trans.position;
@@ -1301,6 +1690,17 @@ int OnInit()
       // shows the full record before the next tick arrives.
       Cloud_SendHeartbeat("HEARTBEAT", "Master EA started on " + g_symbol);
       Cloud_SyncHistory();
+
+      double emaNow = 0.0, atrNow = 0.0, volNow = 0.0;
+      Journal_Snapshot(emaNow, atrNow, volNow);
+      Journal_Now("SCAN",
+                  "Master online — scanning " + g_symbol + " M1",
+                  "Session filter " + IntegerToString(InpSessionStartHour) + ":00-" +
+                  IntegerToString(InpSessionEndHour) + ":00, risk " +
+                  DoubleToString(InpRiskPercent, 2) + "% per trade, max " +
+                  IntegerToString(InpMaxTradesPerDay) + " trades today. Waiting for momentum " +
+                  "with volume and a clean 50-EMA bias.",
+                  SymbolInfoDouble(g_symbol, SYMBOL_BID), emaNow, atrNow, volNow, 0.0);
       // 30-second pulse (plus the per-M1-close heartbeat in OnTick): the web
       // app stays live through weekends and any tick pause.
       EventSetTimer(30);
@@ -1322,6 +1722,7 @@ int OnInit()
 
 void OnDeinit(const int reason)
 {
+   Journal_Flush();
    Cloud_FlushQueue();
    EventKillTimer();
    if(atrHandle != INVALID_HANDLE) IndicatorRelease(atrHandle);
@@ -1331,6 +1732,7 @@ void OnDeinit(const int reason)
 
 void OnTimer()
 {
+   Journal_Flush();
    Cloud_FlushQueue();
 
    // Independent 30s pulse so the monitor turns green immediately — including
